@@ -5,9 +5,10 @@ import { pendingItems, pendingOnDay, PointGroup, pointGroups, StartPoint, incomp
 import { Item, Period } from '../domain/Contracts'
 import { ms, at, hm, minuteOf, inDay, weekday, MINUTE } from '../domain/Time'
 import { axisMarks, AxisMark, dragOffset, nearestSlot, SlotTarget, DAYS, md, Cell, weekDates, teachingWeek, layout, calendarColors, timeLabel, title, locationOf } from '../domain/Views'
+import { weekAgendaGroups, weekCardStyle, WeekAgendaGroup, WeekAgendaItem, WeekCardStyle, compressMinute, expandMinute } from '../domain/WeekCards'
 import { FILL, RootHeading, GUTTER, BG, CARD, INK, TEXT, SUB, BLUE, TINT, DANGER, LINE, Glyph, IconButton } from './Kit'
 
-const SCALE:number=0.89
+const SCALE:number=1
 const AXIS:number=56
 const DAY_PAD:number=10
 const HOURS:number[]=Array.from({length:24},(_:number,i:number)=>i)
@@ -25,6 +26,7 @@ export struct Timetable {
   @Local choices:StartPoint[]=[]
   @Local widthVp:number=320
   @Local history:boolean=false
+  @Local agenda:boolean=false
   @Local overlap:string[]=[]
   @Local showGroup:boolean=false
   @Local dragging:string=''
@@ -72,7 +74,7 @@ export struct Timetable {
   }
   private startDrag(c:Cell,event:GestureEvent):void {
     if (this.paging || this.compact(c) || c.block.status==='COMPLETED' || !event.fingerList.length) return
-    const h=(c.end-c.start)*SCALE
+    const h=this.yOf(c.end)-this.yOf(c.start)
     const y=event.fingerList[0].localY
     this.panAccepted=false
     this.pageX=0
@@ -89,7 +91,9 @@ export struct Timetable {
     return Math.max(-c.dayNumber,Math.min(6-c.dayNumber,Math.round(this.dx/this.col)))
   }
   private amount(c:Cell):number {
-    const move=Math.round(this.dy/SCALE/5)*5
+    const edge=this.resize>0?c.end:c.start
+    const target=Math.round(this.minuteAt(this.yOf(edge)+this.dy)/5)*5
+    const move=target-edge
     if(this.resize<0) return Math.max(-c.start,Math.min(c.end-c.start-5,move))
     if(this.resize>0) return Math.max(c.start+5-c.end,Math.min(1440-c.end,move))
     return Math.max(-c.start,Math.min(1440-c.end,move))
@@ -145,6 +149,8 @@ export struct Timetable {
   get visibleCells():Cell[] {
     return this.cells.filter(c=>!this.compact(c) || c.group[0]===c.block.id)
   }
+  @Computed
+  get agendaGroups():WeekAgendaGroup[] {return weekAgendaGroups(this.vm.schedule,this.cells,this.vm.zone)}
 
   // Keep the native node across moves. A retained builder argument is only a
   // fallback for its exit frame, never the source of current geometry or taps.
@@ -182,8 +188,13 @@ export struct Timetable {
     return Math.min(1440,end+(ps.length?DAY_PAD:0))
   }
   @Computed
-  get dayHeight():number {return Math.max(1,(this.rangeEnd-this.rangeStart)*SCALE)}
-  yOf(minute:number):number {return (minute-this.rangeStart)*SCALE}
+  get plotStart():number {return compressMinute(this.rangeStart,this.periods)}
+  @Computed
+  get dayHeight():number {return Math.max(1,(compressMinute(this.rangeEnd,this.periods)-this.plotStart)*SCALE)}
+  // Visual minutes compress only the excess of long meal breaks. Actual times
+  // remain untouched on every cell and in the data.
+  yOf(minute:number):number {return (compressMinute(minute,this.periods)-this.plotStart)*SCALE}
+  minuteAt(y:number):number {return expandMinute(this.plotStart+y/SCALE,this.periods)}
 
   @Computed
   get marks():AxisMark[] {
@@ -208,7 +219,7 @@ export struct Timetable {
   }
 
   center(minute:number):void {
-    this.scroll.scrollTo({xOffset:0,yOffset:Math.max(0,(minute-90-this.rangeStart)*SCALE),animation:{duration:this.vm.motion(250),curve:Curve.EaseOut}})
+    this.scroll.scrollTo({xOffset:0,yOffset:Math.max(0,this.yOf(minute)-90*SCALE),animation:{duration:this.vm.motion(250),curve:Curve.EaseOut}})
   }
   change(days:number):void {
     if(this.paging || this.dragging) return
@@ -241,10 +252,20 @@ export struct Timetable {
     if(this.blocked(c))return $r('app.color.rose')
     return [TINT,$r('app.color.lilac'),$r('app.color.green'),$r('app.color.sand'),$r('app.color.aqua'),$r('app.color.blush')][c.color]
   }
+  agendaColor(it:WeekAgendaItem):Resource {
+    const c=this.cellMap.get(it.cellId)
+    return c?this.color(c):CARD
+  }
+  openAgenda(it:WeekAgendaItem):void {
+    const c=this.cellMap.get(it.cellId)
+    this.agenda=false
+    if(c)this.vm.go('detail',it.itemId,c.block.id)
+  }
   cellDuration(c:Cell):number {
     if(!this.compact(c)) return c.end-c.start
     return this.cells.filter(v=>v.day===c.day && c.group.includes(v.block.id)).reduce((n,v)=>Math.max(n,v.end),c.end)-c.start
   }
+  style(c:Cell):WeekCardStyle {return weekCardStyle(this.cellDuration(c),this.vm.single)}
   compact(c:Cell):boolean {return c.width>1 && this.col/c.width<40}
   originX(c:Cell):number {return AXIS+this.col*c.dayNumber+(this.compact(c)?0:c.column*this.col/c.width)}
   cardWidth(c:Cell):number {return Math.max(12,(this.compact(c)?this.col:this.col/c.width)-2)}
@@ -253,13 +274,13 @@ export struct Timetable {
     if(!hold) {
       const picked=nearestSlot(this.visibleCells.map((c:Cell):SlotTarget=>{
         return {id:c.id,left:this.originX(c)+1,top:this.yOf(c.start)+1,width:this.cardWidth(c),
-          height:Math.max(17,this.cellDuration(c)*SCALE-2)}
+          height:Math.max(17,this.yOf(c.end)-this.yOf(c.start)-2)}
       }),x,y)
       const cell=this.cellMap.get(picked)
       if(cell) {this.open(cell);return}
     }
     const day=this.dates[Math.min(this.dates.length-1,Math.floor((x-AXIS)/this.col))]
-    const minute=Math.min(1435,Math.max(0,Math.round((y/SCALE+this.rangeStart)/5)*5))
+    const minute=Math.min(1435,Math.max(0,Math.round(this.minuteAt(y)/5)*5))
     this.vm.quickStart=at(day,minute,this.vm.zone)
     this.vm.quickEnd=this.vm.quickStart+60*MINUTE
     this.vm.quickSlot=''
@@ -334,9 +355,16 @@ export struct Timetable {
         selected:new Date(at(this.vm.focusDay||this.vm.today,720,this.vm.zone)),onAccept:(v:DatePickerResult)=>{
           this.vm.focusDay=String(v.year)+'-'+String((v.month as number)+1).padStart(2,'0')+'-'+String(v.day).padStart(2,'0')
         }})}) {
+      if(!this.vm.single) {
+        Button(this.agenda?'网格':'清单').fontSize(14).maxFontScale(1.4).height(34).fontColor(INK).backgroundColor(TINT)
+          .padding({left:8,right:8})
+          .responseRegion({x:0,y:-7,width:'100%',height:48})
+          .accessibilityText(this.agenda?'返回时间网格':'查看本周清单')
+          .onClick(()=>{this.agenda=!this.agenda})
+      }
       Button(this.vm.single?'周视图':'日视图').fontSize(14).maxFontScale(1.4).height(34).fontColor(INK).backgroundColor(TINT)
         .responseRegion({x:0,y:-7,width:'100%',height:48})
-        .onClick(()=>{this.vm.single=!this.vm.single})
+        .onClick(()=>{this.agenda=false;this.vm.single=!this.vm.single})
       IconButton({icon:$r('app.media.ic_calendar'),label:'回到今天',press:()=>{
         this.vm.focusDay=this.vm.today;this.vm.focusId='';this.center(this.cursor)
       }})
@@ -354,7 +382,7 @@ export struct Timetable {
               .backgroundColor(d===this.vm.today?FILL:d===this.vm.focusDay?TINT:Color.Transparent)
               .borderRadius(12).textAlign(TextAlign.Center)
           }.width(this.col).constraintSize({minHeight:52}).justifyContent(FlexAlign.Center)
-            .accessibilityGroup(true).accessibilityText(d+'，星期'+DAYS[weekday(d)-1]+'，切换到日视图').translate({x:this.pageX}).onClick(()=>{this.vm.focusDay=d;this.vm.single=true})
+            .accessibilityGroup(true).accessibilityText(d+'，星期'+DAYS[weekday(d)-1]+'，切换到日视图').translate({x:this.pageX}).onClick(()=>{this.agenda=false;this.vm.focusDay=d;this.vm.single=true})
         },(d:string)=>d)
       }.width('100%').clip(true)
     }
@@ -376,21 +404,24 @@ export struct Timetable {
           }
         }.width('100%').constraintSize({minHeight:15})
       } else {
-        Text(title(this.vm.schedule,this.currentCell(seed).block)).fontWeight(FontWeight.Bold).fontColor(TEXT)
-          .fontSize(this.vm.single?15:11).maxFontScale(this.vm.single?1.35:1.15).maxLines(this.vm.single || this.currentCell(seed).end-this.currentCell(seed).start<44?1:2)
+        Text(title(this.vm.schedule,this.currentCell(seed).block))
+          .fontWeight(this.vm.single?FontWeight.Bold:FontWeight.Medium).fontColor(TEXT)
+          .fontSize(this.style(this.currentCell(seed)).font).lineHeight(this.style(this.currentCell(seed)).lineHeight)
+          .maxFontScale(this.vm.single?1.35:1.1)
+          .maxLines(this.style(this.currentCell(seed)).lines)
           .textOverflow({overflow:TextOverflow.Ellipsis})
-        if (this.vm.single || this.currentCell(seed).end-this.currentCell(seed).start>=64) {
+        if (this.style(this.currentCell(seed)).time) {
           Text(this.vm.single?timeLabel(this.currentCell(seed).block,this.vm.zone):hm(this.currentCell(seed).start)).fontSize(this.vm.single?13:10).maxFontScale(this.vm.single?1.3:1.08)
-            .fontColor(SUB).maxLines(1)
+            .lineHeight(this.vm.single?18:12).fontColor(SUB).maxLines(1)
         }
-        if (locationOf(this.vm.schedule,this.currentCell(seed).block) && this.currentCell(seed).end-this.currentCell(seed).start>=85) {
+        if (locationOf(this.vm.schedule,this.currentCell(seed).block) && this.style(this.currentCell(seed)).place) {
           Text(locationOf(this.vm.schedule,this.currentCell(seed).block)).fontSize(this.vm.single?13:10).maxFontScale(this.vm.single?1.3:1.08).fontColor(SUB)
-            .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+            .lineHeight(this.vm.single?18:12).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
         }
       }
       }.width('100%').height('100%')
         .alignItems(HorizontalAlign.Start).justifyContent(this.currentCell(seed).end-this.currentCell(seed).start<56?FlexAlign.Center:FlexAlign.Start)
-        .padding({left:this.vm.single?8:3,right:this.locked(this.currentCell(seed))?14:this.vm.single?8:2,top:this.currentCell(seed).end-this.currentCell(seed).start<56?0:6})
+        .padding({left:this.vm.single?8:2,right:this.locked(this.currentCell(seed))?14:this.vm.single?8:1,top:this.currentCell(seed).end-this.currentCell(seed).start<56?0:6})
       if (this.blocked(this.currentCell(seed))) {
         Text('!').width(13).height(14).textAlign(TextAlign.Center).fontSize(11).maxFontScale(1.08).fontColor(Color.White)
           .fontWeight(FontWeight.Bold).backgroundColor(DANGER).borderRadius(6).margin({top:1,right:1})
@@ -399,7 +430,9 @@ export struct Timetable {
         Glyph({icon:$r('app.media.ic_lock'),px:12,tint:INK}).margin({top:2,right:2})
           .hitTestBehavior(HitTestMode.None)
       }
-      if(!this.compact(this.currentCell(seed)) && this.cellDuration(this.currentCell(seed))*SCALE>32 && this.currentCell(seed).block.status!=='COMPLETED') {
+      if((this.style(this.currentCell(seed)).handles || this.dragging===this.currentCell(seed).id) &&
+        !this.compact(this.currentCell(seed)) && this.yOf(this.currentCell(seed).end)-this.yOf(this.currentCell(seed).start)>32 &&
+        this.currentCell(seed).block.status!=='COMPLETED') {
         Column() {
           Row().height(2).width(13).borderRadius(2).backgroundColor(INK)
           Blank()
@@ -409,7 +442,7 @@ export struct Timetable {
       }
     }
     .backgroundColor(this.color(this.currentCell(seed))).width(this.cardWidth(this.currentCell(seed)))
-    .height(Math.max(17,this.cellDuration(this.currentCell(seed))*SCALE-2+(this.follows(seed)?this.resize*this.dy:0))).borderRadius(this.vm.single?12:6).clip(true)
+    .height(Math.max(17,this.yOf(this.currentCell(seed).end)-this.yOf(this.currentCell(seed).start)-2+(this.follows(seed)?this.resize*this.dy:0))).borderRadius(this.vm.single?12:8).clip(true)
     .border({width:this.focused(this.currentCell(seed))?2:this.locked(this.currentCell(seed))?1:0,color:this.blocked(this.currentCell(seed))?DANGER:BLUE})
     .position({x:this.originX(this.currentCell(seed))+1,y:this.yOf(this.currentCell(seed).start)+1})
     .animation({duration:this.dragging?0:this.vm.motion(230),curve:Curve.EaseOut})
@@ -453,6 +486,51 @@ export struct Timetable {
       })
   }
 
+  @Builder
+  weekAgenda() {
+    Column() {
+      Scroll() {
+        Column({space:14}) {
+          if (!this.agendaGroups.length) {
+            Column({space:8}) {
+              Text('本周还没有安排').fontSize(18).fontWeight(FontWeight.Bold).fontColor(TEXT)
+              Text('可以切到日视图查看具体时段，或在网格中点击空白时间添加安排。').fontSize(14).fontColor(SUB).textAlign(TextAlign.Center)
+            }.width('100%').padding({top:70,left:20,right:20}).alignItems(HorizontalAlign.Center)
+          }
+          ForEach(this.agendaGroups,(g:WeekAgendaGroup)=>{
+            Column({space:8}) {
+              Row() {
+                Text(g.label).fontSize(15).fontWeight(FontWeight.Bold).fontColor(INK).layoutWeight(1)
+                Text(g.items.length+' 项').fontSize(12).fontColor(SUB)
+              }.width('100%').padding({left:4,right:4})
+              ForEach(g.items,(it:WeekAgendaItem)=>{
+                Row({space:9}) {
+                  Column().width(4).height(42).borderRadius(2).backgroundColor(this.agendaColor(it)).hitTestBehavior(HitTestMode.None)
+                  Column({space:3}) {
+                    Text(it.title).fontSize(15).maxFontScale(1.5).fontWeight(FontWeight.Medium).fontColor(TEXT)
+                      .maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
+                    Text(it.place?it.timeText+'  ·  '+it.place:it.timeText).fontSize(12).maxFontScale(1.3).fontColor(SUB)
+                      .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).width('100%')
+                  }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+                  Glyph({icon:$r('app.media.ic_next'),px:16,tint:SUB})
+                }.width('100%').padding({left:11,right:12,top:12,bottom:12}).backgroundColor(CARD).borderRadius(14)
+                  .accessibilityGroup(true).accessibilityText(it.title+' '+it.timeText+' '+it.place)
+                  .onClick(()=>this.openAgenda(it))
+              },(it:WeekAgendaItem)=>it.cellId)
+            }.width('100%')
+          },(g:WeekAgendaGroup)=>g.day)
+        }.width('100%').padding({left:GUTTER,right:GUTTER,top:4,bottom:16})
+      }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
+      Row() {
+        IconButton({icon:$r('app.media.ic_prev'),label:'上一页',px:18,press:()=>this.change(-7)})
+        Blank()
+        Text('本周共 '+this.cells.length+' 项 · 点击条目查看详情').fontSize(13).maxFontScale(1.35).fontColor(SUB)
+        Blank()
+        IconButton({icon:$r('app.media.ic_next'),label:'下一页',px:18,press:()=>this.change(7)})
+      }.width('100%').padding({left:10,right:10})
+    }.width('100%').layoutWeight(1)
+  }
+
   build() {
     Column() {
       this.header()
@@ -467,6 +545,9 @@ export struct Timetable {
         }.constraintSize({minHeight:48}).width('100%').padding({left:12,right:10}).margin({bottom:6})
           .borderRadius(14).backgroundColor(TINT).onClick(()=>this.vm.go('untimed'))
       }
+      if (this.agenda && !this.vm.single) {
+        this.weekAgenda()
+      } else {
       Scroll(this.scroll) {
         Stack({alignContent:Alignment.TopStart}) {
           Column().width('100%').height(this.dayHeight)
@@ -542,6 +623,7 @@ export struct Timetable {
         Blank()
         IconButton({icon:$r('app.media.ic_next'),label:'下一页',px:18,press:()=>this.change(this.vm.single?1:7)})
       }.width('100%')
+      }
     }.width('100%').height('100%').backgroundColor(BG).padding({left:10,right:10})
     .onAreaChange((old:Area,area:Area)=>{this.widthVp=Number(area.width)-20})
     .bindSheet($$this.showGroup,this.groupSheet(),{height:'50%',detents:['50%','86%'],dragBar:true,backgroundColor:CARD})
