@@ -88,16 +88,24 @@ class Provider:
         for img in images or []:
             url = "data:image/jpeg;base64," + base64.b64encode(img).decode()
             content.append({"type": "image_url", "image_url": {"url": url}})
+        # Do not send sampling parameters such as temperature. Some compatible models
+        # (for example Moonshot Kimi K3) lock them to a fixed value and return HTTP 400
+        # when any other value is present; omitting them uses each model's default.
+        model_name = self.cfg.vision_model if images else self.cfg.text_model
         body = {
-            "model": self.cfg.vision_model if images else self.cfg.text_model,
+            "model": model_name,
             "messages": [
                 {"role": "system", "content": SYSTEM + "\n" + prompt},
                 {"role": "user", "content": content if images else text},
             ],
             "max_tokens": 8200,
-            "temperature": 0.05,
             "response_format": {"type": "json_object"},
         }
+        if model_name.startswith("kimi-k3"):
+            # K3 defaults to maximum reasoning effort. A typical recognition request
+            # then spends about 100 seconds, exceeding the request timeout; "low" is
+            # enough for extraction and completes in a few seconds.
+            body["reasoning_effort"] = "low"
         if urlsplit(self.cfg.base).hostname == "api.deepseek.com":
             body["thinking"] = {"type": "disabled"}
         headers = {"Authorization": "Bearer " + self.cfg.key}

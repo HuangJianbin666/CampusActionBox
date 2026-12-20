@@ -8,6 +8,8 @@ import { axisMarks, AxisMark, dragOffset, nearestSlot, SlotTarget, DAYS, md, Cel
 import { FILL, RootHeading, GUTTER, BG, CARD, INK, TEXT, SUB, BLUE, TINT, DANGER, LINE, Glyph, IconButton } from './Kit'
 
 const SCALE:number=0.89
+const AXIS:number=56
+const DAY_PAD:number=10
 const HOURS:number[]=Array.from({length:24},(_:number,i:number)=>i)
 
 @ComponentV2
@@ -152,7 +154,7 @@ export struct Timetable {
   }
 
   @Computed
-  get availableWidth():number {return Math.max(this.widthVp-43,180)}
+  get availableWidth():number {return Math.max(this.widthVp-AXIS,180)}
   @Computed
   get col():number {return this.availableWidth/this.dates.length}
   @Computed
@@ -161,6 +163,27 @@ export struct Timetable {
   get periods():Period[] {
     return this.vm.schedule.semesters.find(t=>t.id===this.vm.data.options.termId)?.periods ?? []
   }
+  // When a term has a bell schedule, only show the teaching day. Include any
+  // other appointment in the visible range so nothing can disappear off-grid.
+  @Computed
+  get rangeStart():number {
+    const ps=this.periods
+    let start=ps.length?Math.min(...ps.map((p:Period)=>p.startMinute)):0
+    for(const c of this.cells) start=Math.min(start,c.start)
+    for(const g of this.points) start=Math.min(start,g.minute)
+    return Math.max(0,start-(ps.length?DAY_PAD:0))
+  }
+  @Computed
+  get rangeEnd():number {
+    const ps=this.periods
+    let end=ps.length?Math.max(...ps.map((p:Period)=>p.endMinute)):1440
+    for(const c of this.cells) end=Math.max(end,c.end)
+    for(const g of this.points) end=Math.max(end,g.minute+Math.ceil(28/SCALE))
+    return Math.min(1440,end+(ps.length?DAY_PAD:0))
+  }
+  @Computed
+  get dayHeight():number {return Math.max(1,(this.rangeEnd-this.rangeStart)*SCALE)}
+  yOf(minute:number):number {return (minute-this.rangeStart)*SCALE}
 
   @Computed
   get marks():AxisMark[] {
@@ -185,7 +208,7 @@ export struct Timetable {
   }
 
   center(minute:number):void {
-    this.scroll.scrollTo({xOffset:0,yOffset:Math.max(0,(minute-90)*SCALE),animation:{duration:this.vm.motion(250),curve:Curve.EaseOut}})
+    this.scroll.scrollTo({xOffset:0,yOffset:Math.max(0,(minute-90-this.rangeStart)*SCALE),animation:{duration:this.vm.motion(250),curve:Curve.EaseOut}})
   }
   change(days:number):void {
     if(this.paging || this.dragging) return
@@ -223,20 +246,20 @@ export struct Timetable {
     return this.cells.filter(v=>v.day===c.day && c.group.includes(v.block.id)).reduce((n,v)=>Math.max(n,v.end),c.end)-c.start
   }
   compact(c:Cell):boolean {return c.width>1 && this.col/c.width<40}
-  originX(c:Cell):number {return 43+this.col*c.dayNumber+(this.compact(c)?0:c.column*this.col/c.width)}
+  originX(c:Cell):number {return AXIS+this.col*c.dayNumber+(this.compact(c)?0:c.column*this.col/c.width)}
   cardWidth(c:Cell):number {return Math.max(12,(this.compact(c)?this.col:this.col/c.width)-2)}
   blank(x:number,y:number,hold:boolean=false):void {
-    if (x<43 || this.moved || this.panAccepted || this.dragging || this.paging || Date.now()-this.endedDrag<250) return
+    if (x<AXIS || this.moved || this.panAccepted || this.dragging || this.paging || Date.now()-this.endedDrag<250) return
     if(!hold) {
       const picked=nearestSlot(this.visibleCells.map((c:Cell):SlotTarget=>{
-        return {id:c.id,left:this.originX(c)+1,top:c.start*SCALE+1,width:this.cardWidth(c),
+        return {id:c.id,left:this.originX(c)+1,top:this.yOf(c.start)+1,width:this.cardWidth(c),
           height:Math.max(17,this.cellDuration(c)*SCALE-2)}
       }),x,y)
       const cell=this.cellMap.get(picked)
       if(cell) {this.open(cell);return}
     }
-    const day=this.dates[Math.min(this.dates.length-1,Math.floor((x-43)/this.col))]
-    const minute=Math.min(1425,Math.max(0,Math.round(y/SCALE/15)*15))
+    const day=this.dates[Math.min(this.dates.length-1,Math.floor((x-AXIS)/this.col))]
+    const minute=Math.min(1435,Math.max(0,Math.round((y/SCALE+this.rangeStart)/5)*5))
     this.vm.quickStart=at(day,minute,this.vm.zone)
     this.vm.quickEnd=this.vm.quickStart+60*MINUTE
     this.vm.quickSlot=''
@@ -322,7 +345,7 @@ export struct Timetable {
     }
     if(!this.vm.single) {
       Row() {
-        Blank().width(43)
+        Blank().width(AXIS)
         ForEach(this.dates,(d:string)=>{
           Column({space:3}) {
             Text(DAYS[weekday(d)-1]).fontSize(12).maxFontScale(1.35).fontColor(SUB)
@@ -388,7 +411,7 @@ export struct Timetable {
     .backgroundColor(this.color(this.currentCell(seed))).width(this.cardWidth(this.currentCell(seed)))
     .height(Math.max(17,this.cellDuration(this.currentCell(seed))*SCALE-2+(this.follows(seed)?this.resize*this.dy:0))).borderRadius(this.vm.single?12:6).clip(true)
     .border({width:this.focused(this.currentCell(seed))?2:this.locked(this.currentCell(seed))?1:0,color:this.blocked(this.currentCell(seed))?DANGER:BLUE})
-    .position({x:this.originX(this.currentCell(seed))+1,y:this.currentCell(seed).start*SCALE+1})
+    .position({x:this.originX(this.currentCell(seed))+1,y:this.yOf(this.currentCell(seed).start)+1})
     .animation({duration:this.dragging?0:this.vm.motion(230),curve:Curve.EaseOut})
     .translate({x:this.follows(seed)?this.dx:this.pageX,y:this.follows(seed) && this.resize<=0?this.dy:0})
     .zIndex(this.follows(seed)?6:1).opacity(this.follows(seed)?0.88:Math.max(0.08,1-Math.abs(this.pageX)*2/this.widthVp))
@@ -416,7 +439,7 @@ export struct Timetable {
       }
     }.width(this.col-3).height(28).clip(true).padding({left:this.vm.single?7:2,right:this.vm.single?7:2}).backgroundColor(CARD)
       .border({width:group.points.some(p=>'point:'+p.itemId===this.vm.focusId)?2:1,color:INK}).borderRadius(8)
-      .position({x:44+group.dayIndex*this.col,y:Math.max(0,Math.min(1440*SCALE-28,group.minute*SCALE-14))})
+      .position({x:AXIS+1+group.dayIndex*this.col,y:Math.max(0,Math.min(this.dayHeight-28,this.yOf(group.minute)-14))})
       .translate({x:this.pageX}).zIndex(4).responseRegion({x:0,y:-10,width:'100%',height:48})
       .accessibilityGroup(true).accessibilityText(hm(group.minute)+' 开始，'+group.points.map((p:StartPoint)=>p.title).join('、'))
       .onClick(()=>{
@@ -446,39 +469,59 @@ export struct Timetable {
       }
       Scroll(this.scroll) {
         Stack({alignContent:Alignment.TopStart}) {
-          Column().width('100%').height(SCALE*1440)
+          Column().width('100%').height(this.dayHeight)
             .onClick((e:ClickEvent)=>this.blank(e.x,e.y))
             .gesture(LongPressGesture({duration:450}).onAction((e:GestureEvent)=>{
               if (e.fingerList.length) this.blank(e.fingerList[0].localX,e.fingerList[0].localY,true)
             }))
-          ForEach(HOURS,(h:number)=>{
-            Divider().strokeWidth(0.55).color(LINE).width('100%').position({x:43,y:h*60*SCALE})
+          if(this.periods.length) {
+            ForEach(this.periods,(p:Period)=>{
+              Row().width(this.availableWidth).height(this.yOf(p.endMinute)-this.yOf(p.startMinute))
+                .backgroundColor(TINT).opacity(p.periodNo%2===0?0.32:0.16)
+                .position({x:AXIS,y:this.yOf(p.startMinute)}).hitTestBehavior(HitTestMode.None)
+              Divider().strokeWidth(0.65).color(LINE).width(this.availableWidth)
+                .position({x:AXIS,y:this.yOf(p.startMinute)}).hitTestBehavior(HitTestMode.None)
+              Column({space:1}) {
+                Text('第'+p.periodNo+'节').fontSize(10.5).maxFontScale(1.1).fontWeight(FontWeight.Medium)
+                  .fontColor(INK).maxLines(1)
+                Text(hm(p.startMinute)+'–'+hm(p.endMinute)).fontSize(8).maxFontScale(1.04).fontColor(SUB).maxLines(1)
+              }.width(AXIS-3).height(this.yOf(p.endMinute)-this.yOf(p.startMinute))
+                .justifyContent(FlexAlign.Center).alignItems(HorizontalAlign.Center)
+                .position({x:0,y:this.yOf(p.startMinute)}).hitTestBehavior(HitTestMode.None)
+            },(p:Period)=>'period-'+p.periodNo+'-'+p.startMinute+'-'+p.endMinute)
+            Divider().strokeWidth(0.65).color(LINE).width(this.availableWidth)
+              .position({x:AXIS,y:this.yOf(Math.max(...this.periods.map((p:Period)=>p.endMinute)))})
               .hitTestBehavior(HitTestMode.None)
-          },(h:number)=>String(h))
-          ForEach(this.marks,(v:AxisMark)=>{
-            Text(v.label).fontSize(v.period?9:11).fontColor(v.period?INK:SUB)
-              .textAlign(v.period?TextAlign.Center:TextAlign.Start).maxLines(1).maxFontScale(1.1)
-              .width(38).height(v.height).backgroundColor(v.period?TINT:Color.Transparent).borderRadius(5)
-              .position({x:0,y:v.top}).hitTestBehavior(HitTestMode.None)
-          },(v:AxisMark)=>v.id+'-'+v.top)
+          } else {
+            ForEach(HOURS,(h:number)=>{
+              Divider().strokeWidth(0.55).color(LINE).width('100%').position({x:AXIS,y:h*60*SCALE})
+                .hitTestBehavior(HitTestMode.None)
+            },(h:number)=>String(h))
+            ForEach(this.marks,(v:AxisMark)=>{
+              Text(v.label).fontSize(11).fontColor(SUB)
+                .textAlign(TextAlign.Start).maxLines(1).maxFontScale(1.1)
+                .width(38).height(v.height)
+                .position({x:0,y:v.top}).hitTestBehavior(HitTestMode.None)
+            },(v:AxisMark)=>v.id+'-'+v.top)
+          }
           ForEach(this.dates,(d:string,i:number)=>{
-            Column().width(0.55).height('100%').backgroundColor(LINE).position({x:43+i*this.col,y:0})
+            Column().width(0.55).height('100%').backgroundColor(LINE).position({x:AXIS+i*this.col,y:0})
             .hitTestBehavior(HitTestMode.None)
           },(d:string,i:number)=>String(i))
           ForEach(this.visibleCells,(seed:Cell)=>{this.cell(seed)},(c:Cell)=>c.id)
           ForEach(this.points,(g:PointGroup)=>{this.point(g)},
             (g:PointGroup)=>g.key+'-'+g.dayIndex+'-'+this.vm.single+'-'+JSON.stringify(g.points))
-          if (this.dates.includes(this.vm.today)) {
+          if (this.dates.includes(this.vm.today) && this.cursor>=this.rangeStart && this.cursor<=this.rangeEnd) {
             Row() {
               Text(hm(this.cursor)).width(42).height(18).textAlign(TextAlign.Center).fontSize(11).maxFontScale(1.08).fontColor(Color.White)
                 .backgroundColor(FILL).borderRadius(8)
               Circle({width:6,height:6}).fill(BLUE)
               Divider().strokeWidth(1.1).color(BLUE).layoutWeight(1)
-            }.width('100%').position({x:0,y:Math.min(1440*SCALE-18,Math.max(0,this.cursor*SCALE-9))}).hitTestBehavior(HitTestMode.None)
+            }.width('100%').position({x:0,y:Math.min(this.dayHeight-18,Math.max(0,this.yOf(this.cursor)-9))}).hitTestBehavior(HitTestMode.None)
           }
-        }.width('100%').height(1440*SCALE).clip(true)
+        }.width('100%').height(this.dayHeight).clip(true)
       }.layoutWeight(1).width('100%').scrollBar(BarState.Off)
-      .onAppear(()=>{this.scroll.scrollTo({xOffset:0,yOffset:7*60*SCALE-10})})
+      .onAppear(()=>{this.scroll.scrollTo({xOffset:0,yOffset:this.periods.length?0:7*60*SCALE-10})})
       .onTouch((e:TouchEvent)=>this.motion(e))
       .parallelGesture(PanGesture({direction:PanDirection.Horizontal,distance:13})
         .onActionStart(()=>{this.moved=true;this.panAccepted=!this.dragging && !this.paging && Date.now()-this.endedDrag>=250})

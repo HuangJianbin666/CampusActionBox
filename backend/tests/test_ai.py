@@ -269,6 +269,20 @@ def test_provider_schema_timeout_and_redaction(monkeypatch):
     assert len(calls) == 2 and caught.value.status == 502
 
 
+def test_provider_omits_sampling_and_uses_low_reasoning_for_kimi_k3(monkeypatch):
+    model = Provider(Config(base="https://api.moonshot.cn/v1", key="fixture", text_model="kimi-k3"))
+    captured = {}
+
+    async def capture(*args, **kw):
+        captured.update(kw["json"])
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"items":[]}'}}]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", capture)
+    asyncio.run(model.ask(Findings, "", {}))
+    assert "temperature" not in captured
+    assert captured["reasoning_effort"] == "low"
+
+
 def test_hyphenated_date_or_room_is_not_a_duration(plan):
     s = snap(plan)
     for evidence in ("2026-11-30 上午10点礼堂分享会", "10:00 在 B-310 开会", "明早10点开会，结束后离场"):

@@ -28,7 +28,11 @@ export async function atomic<T>(db: rdb.RdbStore, work: (tx: rdb.RdbStore) => Pr
     tx.commit()
     return result
   } catch (error) {
-    tx.rollBack()
+    try {
+      tx.rollBack()
+    } catch (_) {
+      // Preserve the original failure when SQLite has already ended the transaction.
+    }
     throw error as Error
   }
 }
@@ -40,11 +44,21 @@ export async function openDatabase(context: common.Context, name: string = 'Camp
   await db.executeSql('PRAGMA foreign_keys=ON')
   for (let i = db.version; i < FILES.length; i++) {
     const bytes = await context.resourceManager.getRawFileContent(FILES[i])
+    // Normalize line endings before removing comments. On CRLF resources a
+    // multiline "^--" regex can leave comment text in front of the first statement,
+    // which RDB rejects with SQLite misuse (14800034).
     const source = util.TextDecoder.create('utf-8').decodeToString(bytes)
-    const sql = source.replace(/^--.*$/gm, '').split(';').map((s: string) => s.trim())
+      .replace(/^\uFEFF/, '')
+      .replace(/\r\n/g, '\n')
+      .replace(/\r/g, '\n')
+    const sql = source.split('\n')
+      .filter((line: string) => !line.trim().startsWith('--'))
+      .join('\n')
+      .split(';')
+      .map((s: string) => s.trim())
     await atomic<void>(db, async (tx: rdb.RdbStore) => {
       for (const statement of sql) {
-        if (!statement || /^(PRAGMA foreign_keys|BEGIN |COMMIT)/i.test(statement)) {
+        if (!statement || statement.startsWith('--') || /^(PRAGMA foreign_keys|BEGIN |COMMIT)/i.test(statement)) {
           continue
         }
         await tx.executeSql(statement)

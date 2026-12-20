@@ -54,10 +54,10 @@ export struct Tasks {
   chip(name:string,n:number) {
     Button({type:ButtonType.Capsule}) {
       Row({space:4}) {
-        Text(name).fontSize(14).fontWeight(FontWeight.Medium).fontColor(this.vm.filter===n?Color.White:TEXT)
+        Text(name).fontSize(13).fontWeight(FontWeight.Medium).fontColor(this.vm.filter===n?Color.White:TEXT)
         Text(String(this.count(n))).fontSize(13).fontColor(this.vm.filter===n?Color.White:SUB)
       }
-    }.height(38).padding({left:13,right:13}).backgroundColor(this.vm.filter===n?FILL:CARD)
+    }.height(38).padding({left:8,right:8}).backgroundColor(this.vm.filter===n?FILL:CARD)
     .onClick(()=>{this.vm.filter=n}).responseRegion({x:0,y:-5,width:'100%',height:48})
   }
 
@@ -78,7 +78,7 @@ export struct Tasks {
           .height(48).fontColor(TEXT).backgroundColor(CARD).onChange((v:string)=>{this.vm.search=v})
       }
       Scroll() {
-        Row({space:8}) {
+        Row({space:5}) {
           this.chip('全部待办',0)
           this.chip('即将截止',1)
           this.chip('已完成',2)
@@ -87,16 +87,17 @@ export struct Tasks {
           if (this.courses.length) {
             Button({type:ButtonType.Capsule}) {
               Row({space:4}) {
-                Text(this.selectedCourse?this.selectedCourse.title:'全部课程').fontSize(14).fontWeight(FontWeight.Medium)
+                Text(this.selectedCourse?this.selectedCourse.title:'全部课程').fontSize(13).fontWeight(FontWeight.Medium)
                   .fontColor(this.selectedCourse?Color.White:TEXT).maxLines(1).constraintSize({maxWidth:112})
                   .textOverflow({overflow:TextOverflow.Ellipsis})
-                Glyph({icon:$r('app.media.ic_down'),px:14,tint:this.selectedCourse?Color.White:SUB})
+                Glyph({icon:$r('app.media.ic_down'),px:12,tint:this.selectedCourse?Color.White:SUB})
               }
-            }.height(38).padding({left:13,right:11}).backgroundColor(this.selectedCourse?FILL:CARD)
+            }.height(38).padding({left:8,right:8}).backgroundColor(this.selectedCourse?FILL:CARD)
             .responseRegion({x:0,y:-5,width:'100%',height:48}).bindMenu(this.courseMenu())
           }
         }.height(48).alignItems(VerticalAlign.Center)
-      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).width('100%').align(Alignment.Start)
+      }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Auto).scrollBarColor(SUB).scrollBarWidth(3)
+      .width('100%').align(Alignment.Start)
     }.width('100%').padding({left:GUTTER,right:GUTTER,bottom:10})
   }
 

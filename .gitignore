@@ -42,3 +42,4 @@ CampusActionBox-????-??-??-*.json
 *.csr
 *.pem
 *.key
+.codegenie/
