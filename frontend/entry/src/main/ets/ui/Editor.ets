@@ -19,6 +19,7 @@ export struct Editor {
   @Local resetOverrides:string[]=[]
   @Local base:number=-1
   @Local draftVersion:number=-1
+  @Local weekEpoch:number=0
   @Computed
   get steps():Step[] {
     const d=this.flow?.draft
@@ -88,6 +89,15 @@ export struct Editor {
     EntryField({label:label,value:value,hint:hint,numeric:numeric,picker:['deadline','earliest','start','end'].includes(key)?'stamp':'',change:(v:string)=>this.set(key,v)})
   }
   @Builder
+  weeksField() {
+    // Recreate the field after a parity shortcut: its state is already in f.weeks,
+    // but this ArkUI version can keep the old TextInput content otherwise.
+    ForEach([this.weekEpoch],(_:number)=>{
+      EntryField({label:'教学周',value:this.f.weeks,hint:'例如 1-8,10,12',
+        change:(v:string)=>this.set('weeks',v)})
+    },(_:number)=>'weeks-'+this.weekEpoch)
+  }
+  @Builder
   courseFields() {
     Column({space:13}) {
       if (this.terms.length) {
@@ -111,7 +121,7 @@ export struct Editor {
         EntryField({label:'开始节次',value:this.f.first,numeric:true,change:(s:string)=>this.set('first',s)}).layoutWeight(1)
         EntryField({label:'结束节次',value:this.f.last,numeric:true,change:(s:string)=>this.set('last',s)}).layoutWeight(1)
       }.width('100%')
-      this.input('教学周','weeks',this.f.weeks,'例如 1-8,10,12')
+      this.weeksField()
       Row({space:8}) {
         ForEach(['每周','单周','双周'],(v:string,j:number)=>{
           Button(v).fontColor(INK).fontSize(14).height(48).layoutWeight(1).backgroundColor(TINT).onClick(()=>{
@@ -121,6 +131,7 @@ export struct Editor {
               if (!j || n%2===j%2) weeks.push(n)
             }
             this.set('weeks',weeks.join(','))
+            this.weekEpoch++
           })
         })
       }.width('100%')

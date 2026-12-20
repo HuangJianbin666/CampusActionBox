@@ -1,7 +1,7 @@
 import { Model, uuid, action } from './Model'
 import { snapshot, copy, DraftRecord, State, Action } from '../domain/State'
 import { Draft, PlanRequest, Item, Ambiguity, DraftOperation, UpsertItem, UpsertStep } from '../domain/Contracts'
-import { isManual, onlyUntimed, repeatSource, confirmDraft, changedTargets, previewRequest, draftItems, draftSteps, DiffRow } from '../domain/Draft'
+import { isManual, onlyUntimed, repeatSource, confirmDraft, changedTargets, previewRequest, draftItems, draftSteps, completeWeekView, DiffRow } from '../domain/Draft'
 import { devicePlan } from '../data/Device'
 import { improve, solveChecked, Solution } from '../domain/Horizon'
 import { validatePlan } from '../domain/Planner'
@@ -386,7 +386,8 @@ export class ImportFlow {
       // A greeting or unrecognized image is not a task until the user opts in.
       upgradePreview(this.vm.data,d,uuid)
       const calibrated=calibrate(this.vm.data,d)
-      if (!onlyUntimed(d) && (calibrated || (!d.plan && d.operations.length && !d.ambiguities.some(a=>a.blocking)))) {
+      const filled=this.record.images.length>0 && !this.record.supplement ? completeWeekView(d,this.vm.schedule) : 0
+      if (!onlyUntimed(d) && (calibrated || filled>0 || (!d.plan && d.operations.length && !d.ambiguities.some(a=>a.blocking)))) {
         this.setStage('PLANNING','正在结合已有日程规划')
       }
       const updated=await this.review(d,true)

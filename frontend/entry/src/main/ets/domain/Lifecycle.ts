@@ -185,3 +185,23 @@ export function removeStep(state: State, step: Step, now: number): void {
     d.predecessorId !== step.id && d.successorId !== step.id)
   updateProgress(state, findItem(state, step.itemId))
 }
+
+// Remove one recurring course meeting (all of its weeks), not the whole course.
+// A pending slot that has not been bound to the timetable is removed the same way.
+export function removeCourseMeeting(state: State, itemId: string, slotId: string, now: number): void {
+  const item = findItem(state, itemId)
+  requireRule(live(item.status), '这门课程已经结束或取消')
+  const rules = state.schedule.courseRules.filter(r => r.itemId === itemId)
+  const pending = item.pendingCourses ?? []
+  requireRule(rules.some(r => r.id === slotId) || pending.some(r => r.id === slotId), '这个课次已经不存在')
+  if (rules.length + pending.length <= 1) {
+    cancel(state, itemId, now, true)
+    return
+  }
+  if (pending.some(r => r.id === slotId)) {
+    item.pendingCourses = pending.filter(r => r.id !== slotId)
+  } else {
+    state.schedule.courseRules = rules.filter(r => r.id !== slotId)
+    state.schedule.courseExceptions = state.schedule.courseExceptions.filter(e => e.ruleId !== slotId)
+  }
+}

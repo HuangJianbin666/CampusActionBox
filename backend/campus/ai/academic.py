@@ -130,9 +130,27 @@ def patch_calendar(d: Draft, s: Snapshot, patch: CalendarPatch | None):
         return
     hint = _base_calendar(d, s)
     monday = patch.week1Monday
-    if patch.currentWeek:
+    current_week = patch.currentWeek
+    existing = next((t for t in s.semesters if t.id == hint.id), None)
+    if current_week and existing and hint.week1Monday and hint.weekCount:
         today = s.now.astimezone(zone(s.preferences.timezone)).date()
-        derived = today - timedelta(days=today.weekday(), weeks=patch.currentWeek - 1)
+        actual = (today - hint.week1Monday).days // 7 + 1
+        if 1 <= actual <= hint.weekCount and (
+            current_week != actual or (monday and monday != hint.week1Monday)
+        ):
+            # A timetable screenshot's “第14周” label names the week being
+            # viewed, not the current teaching week. An established semester
+            # must win over such a model-extracted calendar patch.
+            if current_week != actual:
+                current_week = None
+            if monday and monday != hint.week1Monday:
+                monday = None
+            d.notices = (d.notices or []) + [
+                f"识别到的周次与当前学期不一致，已沿用现有学期（当前为第 {actual} 周）。"
+            ]
+    if current_week:
+        today = s.now.astimezone(zone(s.preferences.timezone)).date()
+        derived = today - timedelta(days=today.weekday(), weeks=current_week - 1)
         check(not monday or monday == derived, "第一周日期与当前周次不一致，请核对其中一项。")
         monday = derived
     if monday and hint.week1Monday and hint.week1Monday != monday and not d.calendar:
@@ -148,10 +166,10 @@ def patch_calendar(d: Draft, s: Snapshot, patch: CalendarPatch | None):
     elif not hint.weekCount or d.inferredWeekCount:
         last = max((w for i in course_items(d) for r in sessions(d, i) for w in r.weeks), default=0)
         if last:
-            hint.weekCount = max(last, patch.currentWeek or 0)
+            hint.weekCount = max(last, current_week or 0)
             d.inferredWeekCount = True
-    if patch.currentWeek and hint.weekCount:
-        check(patch.currentWeek <= hint.weekCount, "当前教学周超出了学期总周数。")
+    if current_week and hint.weekCount:
+        check(current_week <= hint.weekCount, "当前教学周超出了学期总周数。")
     periods = {p.periodNo: p for p in hint.periods}
     supplied = {}
 

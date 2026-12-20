@@ -1,12 +1,12 @@
 import type {
   AvailabilityRule, Item, Step, Block, CourseRule, Draft, DraftOperation, DeleteDraftObject, UpsertItem, UpsertBlock,
-  UpsertStep, UpsertCourseRule, UpsertCourseException, PlanRequest
+  UpsertStep, UpsertCourseRule, UpsertCourseException, PlanRequest, Snapshot
 } from './Contracts'
 import { snapshot, copy } from './State'
 import type { DraftRecord, State, Action } from './State'
 import { equal } from './Changes'
 import { remember, threadKey } from './Dialogue'
-import { applyCalendar, bindSemester, toSemester } from './Pending'
+import { applyCalendar, bindSemester, previewTerms, toSemester } from './Pending'
 import { cancel, removeStep } from './Lifecycle'
 import { requireRule, assertDomain, pruneCourseExceptions } from './Rules'
 import { applyPlan, validatePlan } from './Planner'
@@ -65,6 +65,44 @@ export function cardContent(d:Draft,id:string,existing:Block[]=[]):string {
 
 export function changedTargets(before:Draft,after:Draft,existing:Block[]=[]):string[] {
   return draftItems(after).filter(i=>cardContent(before,i.id,existing)!==cardContent(after,i.id,existing)).map(i=>i.id)
+}
+
+// A week-view screenshot shows the timetable for one displayed week. The model
+// can justifiably emit that week for every visible class, which would otherwise
+// import only one week. For a fresh image import, complete those single-week
+// slots to the whole term by default; explicit parity or multi-week rules stay
+// untouched, and the preview shows an editable notice explaining the assumption.
+export function completeWeekView(d:Draft,s:Snapshot):number {
+  const fresh=new Set(d.operations.filter(o=>o.op==='UPSERT_ITEM' && o.expectedRevision===null &&
+    (o as UpsertItem).value.kind==='COURSE').map(o=>(o as UpsertItem).value.id))
+  if(!fresh.size)return 0
+  const items=d.operations.filter(o=>o.op==='UPSERT_ITEM' && o.expectedRevision===null &&
+    fresh.has((o as UpsertItem).value.id)).map(o=>(o as UpsertItem).value)
+  const rules=d.operations.filter(o=>o.op==='UPSERT_COURSE_RULE' && o.expectedRevision===null)
+    .map(o=>(o as UpsertCourseRule).value).filter(r=>fresh.has(r.itemId))
+  const pending=items.flatMap(i=>i.pendingCourses ?? [])
+  const slots:[Array<number>,string|null][]=[
+    ...rules.map(r=>[r.weeks,r.semesterId] as [number[],string|null]),
+    ...pending.map(r=>[r.weeks,r.semesterId] as [number[],string|null])
+  ]
+  const singles=slots.filter(v=>v[0].length===1)
+  if(!singles.length)return 0
+  const week=singles[0][0][0]
+  const semesterId=singles[0][1]
+  if(!semesterId || singles.some(v=>v[0][0]!==week || v[1]!==semesterId))return 0
+  const term=previewTerms(s,d).find(t=>t.id===semesterId)
+  if(!term || term.weekCount<2 || week<1 || week>term.weekCount)return 0
+  const weeks=Array.from({length:term.weekCount},(_:number,i:number)=>i+1)
+  let count=0
+  for(const r of rules) if(r.weeks.length===1) {r.weeks=weeks.slice();count++}
+  for(const r of pending) if(r.weeks.length===1) {r.weeks=weeks.slice();r.parity=null;count++}
+  if(!count)return 0
+  d.plan=null
+  d.draftRevision++
+  d.notices=(d.notices ?? []).concat([
+    '这张图显示的是第 '+week+' 周课表，已按每周补全到第 1–'+term.weekCount+' 周；单双周或部分周次可点相应课次修改教学周。'
+  ])
+  return count
 }
 
 export function drop(d:Draft,id:string,savedSteps:Step[]=[]):void {

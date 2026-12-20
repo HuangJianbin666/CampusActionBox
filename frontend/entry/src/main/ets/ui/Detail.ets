@@ -2,7 +2,7 @@ import { dependencyText, planningReason } from '../domain/PlanView'
 import { remaining } from '../domain/Availability'
 import { ImportFlow } from '../app/ImportFlow'
 import { courseHint, timeHint, weekHint } from '../domain/Pending'
-import { restoreCancelled } from '../domain/Lifecycle'
+import { removeCourseMeeting, restoreCancelled } from '../domain/Lifecycle'
 import { periodLabel, teachingWeeks } from '../domain/Time'
 import { Model, Route, action } from '../app/Model'
 import { Block, Step, CourseRule, Item, CourseException, PendingCourse } from '../domain/Contracts'
@@ -68,6 +68,13 @@ export struct Detail {
     this.vm.quickStart=ms(b.startAt)
     this.vm.quickEnd=ms(b.endAt)
     this.vm.showQuick=true
+  }
+  removeCourseSlot(slot:string):void {
+    this.vm.confirm('删除此课次？','将移除这个课次在所有周次的安排；其他课次不受影响。如果这是唯一课次，整门课程也会删除。','删除',()=>{
+      const a=action(this.vm.data,'EDIT','已删除此课次',this.current.id,'COURSE_CHANGED')
+      a.affected=[this.current.id]
+      this.vm.commit(a,(state:State)=>removeCourseMeeting(state,this.current.id,slot,a.at))
+    })
   }
 
   @Builder
@@ -164,11 +171,15 @@ export struct Detail {
   @Builder
   courseSection() {
     ForEach(this.rules,(rule:CourseRule)=>{
-      Column() {
-        if (rule.teacher) { MenuLine({title:'任课教师',detail:rule.teacher,icon:$r('app.media.ic_person'),press:()=>this.vm.go('edit',this.route.id,rule.id)}) }
-        MenuLine({title:'星期'+DAYS[rule.weekday-1]+'  第 '+periodLabel(rule.startPeriod,rule.endPeriod)+' 节',
-          icon:$r('app.media.ic_clock'),detail:(rule.location?rule.location+' · ':'')+teachingWeeks(rule.weeks),
-          press:()=>this.vm.go('edit',this.route.id,rule.id)})
+      Row({space:2}) {
+        Column() {
+          if (rule.teacher) { MenuLine({title:'任课教师',detail:rule.teacher,icon:$r('app.media.ic_person'),press:()=>this.vm.go('edit',this.route.id,rule.id)}) }
+          MenuLine({title:'星期'+DAYS[rule.weekday-1]+'  第 '+periodLabel(rule.startPeriod,rule.endPeriod)+' 节',
+            icon:$r('app.media.ic_clock'),detail:(rule.location?rule.location+' · ':'')+teachingWeeks(rule.weeks),
+            press:()=>this.vm.go('edit',this.route.id,rule.id)})
+        }.layoutWeight(1)
+        IconButton({icon:$r('app.media.ic_trash'),label:'删除此课次',tint:DANGER,px:18,press:()=>this.removeCourseSlot(rule.id)})
+          .margin({right:6})
       }.width('100%').borderRadius(18).backgroundColor(CARD)
     },(r:CourseRule)=>r.id+'-'+r.revision)
     if (this.exceptions.length) {
@@ -235,8 +246,12 @@ export struct Detail {
                 press:()=>this.vm.go('edit',this.current.id)})
             }
             ForEach(this.current.pendingCourses ?? [],(r:PendingCourse)=>{
-              MenuLine({title:courseHint(r),detail:[weekHint(r),r.teacher,r.location].filter(v=>!!v).join(' · '),
-                icon:$r('app.media.ic_cap'),press:()=>this.vm.go('edit',this.current.id,r.id)})
+              Row({space:2}) {
+                MenuLine({title:courseHint(r),detail:[weekHint(r),r.teacher,r.location].filter(v=>!!v).join(' · '),
+                  icon:$r('app.media.ic_cap'),press:()=>this.vm.go('edit',this.current.id,r.id)}).layoutWeight(1)
+                IconButton({icon:$r('app.media.ic_trash'),label:'删除此课次',tint:DANGER,px:18,
+                  press:()=>this.removeCourseSlot(r.id)}).margin({right:6})
+              }.width('100%')
             },(r:PendingCourse)=>JSON.stringify(r))
             if(live(this.current.status)) {
               Button('告诉 AI 如何调整').height(48).fontColor(INK).fontSize(15).backgroundColor(TINT)
@@ -269,9 +284,9 @@ export struct Detail {
             MenuLine({title:'原始信息',icon:$r('app.media.ic_layers'),detail:this.original,press:()=>this.vm.go('source',this.current.id)})
           }
           if (live(this.current.status)) {
-            MenuLine({title:'取消安排',icon:$r('app.media.ic_close'),destructive:true,press:()=>this.vm.remove(this.current.id,false)})
+            MenuLine({title:this.current.kind==='COURSE'?'取消整门课程':'取消安排',icon:$r('app.media.ic_close'),destructive:true,press:()=>this.vm.remove(this.current.id,false)})
           }
-          MenuLine({title:'删除整项',icon:$r('app.media.ic_trash'),destructive:true,press:()=>this.vm.remove(this.current.id,true)})
+          MenuLine({title:this.current.kind==='COURSE'?'删除整门课程':'删除整项',icon:$r('app.media.ic_trash'),destructive:true,press:()=>this.vm.remove(this.current.id,true)})
         }.backgroundColor(CARD).borderRadius(18)
       }.width('100%').padding({left:20,right:20,bottom:24})
     }.layoutWeight(1).scrollBar(BarState.Off).align(Alignment.Top)
