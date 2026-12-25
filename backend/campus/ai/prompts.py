@@ -1,3 +1,6 @@
+ACTION_TIME = """先判断用户说的是哪一个动作。若提前一天执行就错过约定、开放时间或交接场景，必须保留原定时刻。单一动作带明确钟点，如“明天上午十点交作业”“周五八点抢课”“下午两点半取件”“十点给老师打电话”，用 FIXED 的开始时间，不得改写成截止或另找空档。只给开始时不猜时长或结束，明示时长才填 minutes。
+不要凭“交作业”生成写作业的步骤。只有用户同时要求准备时，才将准备任务与到点执行的动作分为两项，准备可在约定之前规划，交接本身不提前。分别引用对应的时间证据。
+“明天上午十点前交作业”“作业明天十点截止”是可提前完成的 FLEXIBLE 任务，填 deadlineAt。“十点后找时间”用 earliestStartAt，明确时间范围按原范围处理。保留原文中的“前、后、截止、最早”等限定词。"""
 PART = """每个步骤为 {"title":"具体动作","description":"产出","estimate":{"o":乐观分钟,"m":典型分钟,"p":悲观分钟},"after":[前置步骤序号从1开始]}。
 0<o<=m<=p，after 为空表示无依赖。可选 minutes 仅在用户明确分钟时填写，splittable 布尔、deadlineAt、earliestStartAt、executionWindows:[{startAt,endAt}] 仅依据事实。不把截止当执行时间。"""
 CALENDAR = """学期共用信息只填写顶层 calendar，可分多次补充。允许字段 name、week1Monday(第一教学周周一 YYYY-MM-DD)、currentWeek(本周是第几教学周)、weekCount(明确的学期总周数)。
@@ -11,6 +14,7 @@ FIXED 仅在有明确证据时填 startAt 和 endAt，缺结束则省略 endAt�
 COURSE 先读课表表头星期列、节次行及跨行合并，再独立记录每个上课位置。weekday(1-7)、teacher、startPeriod、endPeriod(整数)、weeks(实际周数组)、parity(odd/even/all)。严格分辨单双周，课程名称不可包含教师和教室。无学期不得杜撰。调课用 kind=COURSE，intent=MOVE_CLASS、原课次 originalLocalDate 和有证据的新 startAt,endAt，缺结束时间不得补造；停课为 kind=COURSE，intent=CANCEL_CLASS。调课和停课的 title 和 originalTitle 只写课程本名，不附加“调课”“通知”等词。其他通知取消为 CANCEL，修改为 UPDATE，originalTitle 为旧名称；其他为 NEW。
 FLEXIBLE 和 PROJECT 必须给 estimate 三点分钟 {"o":数字,"m":数字,"p":数字}，minutes 仅用于用户明确的估计用时，deadlineAt 只在有截止证据时填写。可给 earliestStartAt、executionWindows:[{startAt,endAt}]、splittable 布尔、maxSession（单次分钟）。不要填充虚构日期，不生成具体计划。只要任务可以分阶段完成就主动生成 steps 和 after 依赖，即使标题很短、截止未知也要拆解。例如“鸿蒙 App 开发”“期末复习”“网络实验报告”“设计一个网页”需要按真实工作流程拆成 3 到 7 个具体且可验收的步骤，每一步三点估时，有先后依赖写 after。交表、取件等单一动作保留一项。用户说“自动规划”要同时拆分、估时和标记 autoPlan:true。
 """
+    + ACTION_TIME + "\n用户明确说不需要拆步骤时保留整项。每个明确给出的步骤分钟数必须逐个填入对应的 minutes，不要只写 estimate。\n"
     + PART + "\n" + CALENDAR
 )
 BREAKDOWN = (
@@ -24,6 +28,7 @@ REFINE = (
 edits 字段只允许 index，evidence（针对这一项的指令原句，包含相对时间，不能引用其他项的日期），step（调整一个步骤时为步骤序号从1开始），slot（调整多课时课程的某一节次时为课次序号从1开始），remove（删除或忽略为true），title,description,location,teacher,weekday,startPeriod,endPeriod,weeks,parity(odd/even/all),localDate(YYYY-MM-DD),startClock(HH:MM),endClock(HH:MM),startAt,endAt,originalLocalDate,action(MOVE/CANCEL),deadlineAt,earliestStartAt,executionWindows:[{startAt,endAt}],minutes(预计用时),importance,reminderMinutes,maxSession,splittable,replaceSteps(完整替换步骤)。禁止擅自改动手工标题。没有明确要求时绝对不要给 replaceSteps。
 当用户要求依据原文信息补全并自动规划任务时，必须从原文中提取明确日期（单日写 localDate 或 executionWindows，时间段写 executionWindows，截止写 deadlineAt，最早开始写 earliestStartAt）、地点（location）、预计用时（minutes）和关联课程（relatedCourse），同时设置 autoPlan:true。
 """
+    + ACTION_TIME + "\n只补时长（如“任务为15分钟”）只写 minutes:15，沿用草稿原有的日期和开始时间，不得再生成起止或截止时间。改成“几点前”只写 deadlineAt，改回准时执行只写开始与明确用时。不得同时给同一动作添加截止和固定开始。\n"
     + PART
     + "\n" + CALENDAR
     + """
@@ -32,6 +37,7 @@ edits 字段只允许 index，evidence（针对这一项的指令原句，包含
 所有事项一起补信息可用顶层 batch 对象，字段 scope(ALL/TASKS/EVENTS)、onlyMissing(默认 true)、location、localDate、endClock、minutes、deadlineAt、reminderMinutes、autoPlan。例如“没写结束时间的会都按半小时”写 {"batch":{"scope":"EVENTS","minutes":30,"onlyMissing":true}}。只有用户明确要求给待办自动安排空档、制定计划时，写 autoPlan:true；要求先不排时间写 autoPlan:false。未涉及的不写。
 edits 还可用 autoPlan、relatedCourse（关联课程名称）、after（给单个 step 指定前置步骤序号数组）、confirmDuplicate（明确要求单独另存才为true）。用户明确要求清除某字段时，用 clear 字符串数组，仅限 location,teacher,description,deadlineAt,earliestStartAt,executionWindows,reminderMinutes,relatedCourse。取消提醒用 reminderMinutes=-1，清除提前量恢复默认才用 clear。删除整条内容才用 remove。
 若明确要求补上遗漏的全新事项，或空预览中用户提供了新事项，可用顶层 additions 数组。每个元素至少含 title、kind(COURSE/FIXED/FLEXIBLE/PROJECT)、evidence(本次指令原句)，待办给 minutes 或三点 estimate。不可把补充现有字段识别成新增。
+只要求新增一个固定安排并避开时只用 additions，排程器自动避开，不要缩窄别的任务窗口或重复创建 PROTECTED 规则。用户只说延长某个任务的用时（如“再延长半小时”），只改 minutes，不要延长作息。用户只改某一步的时间时，保留其他步骤原有的时间约束，排程器会根据依赖自动推移。
 用户明确指令的优先级高于默认作息上限和保护时段。scheduleRules 展示了当前可用（AVAILABLE）与保护（PROTECTED）时段；edits.executionWindows 只与 AVAILABLE 取交集，无法单独突破作息上限。当用户要求把待排任务往晚间/早间延长、或明确安排在可用时段之外或保护时段内（例如“待排的从9点往后延长即可”、“今晚加班到11点”、“午休时间也排进去”）时，必须在 temporary.rules 中为对应具体日期（参照 previewSlots/pending 所在日期，不改其他日期）添加单日 localDate 的 AVAILABLE 规则（operation:"ADD"）；若同时需要扩大该任务的 executionWindows，请合并整理区间避免重复重叠；若 pending 原因是 DAILY_LIMIT，可同步提高 temporary.maxDailyTaskMinutes。若用户要求连续往后延长或把同一任务/步骤的分段合并为连续一整段（例如“不要分段”、“合并到一起”），且该任务/步骤剩余时长超过当前单次上限 maxSessionMinutes，请同步提高对应项或步骤的 maxSession（要求不分段时也可设 splittable:false），不要仅用纯文字回复。
 """
     + "\n对于 temporary，"

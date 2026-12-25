@@ -31,9 +31,10 @@ def stamp(day, hm):
     return datetime.fromisoformat(f"{day}T{hm}:00+08:00")
 
 
-def test_clause_anchor_and_explicit_screenshot_without_publication_year_rollover(plan):
+@pytest.mark.parametrize("before", ["前", ""])
+def test_clause_anchor_and_submission_time_role(plan, before):
     s = snap(plan)
-    evidence = "今天15:00到16:00班会，明天17:00交报告"
+    evidence = f"今天15:00到16:00班会，明天17:00{before}交报告"
     d = create_draft(
         Findings(
             items=[
@@ -57,7 +58,17 @@ def test_clause_anchor_and_explicit_screenshot_without_publication_year_rollover
         False,
     )
     assert values(d, "BLOCK")[0].startAt.date() == s.now.date()
-    assert values(d, "ITEM")[1].deadlineAt.date() == date(2026, 12, 1)
+    report = values(d, "ITEM")[1]
+    if before:
+        assert report.deadlineAt == stamp("2026-12-01", "17:00")
+    else:
+        assert report.deadlineAt is None
+        assert report.pendingTime.localDate == date(2026, 12, 1)
+        assert report.pendingTime.startMinute == 17 * 60 and not report.pendingTime.minutes
+
+
+def test_explicit_screenshot_without_publication_year_rollover(plan):
+    s = snap(plan)
     for raw, expected in [("1月5日", 2027), ("2026年1月5日", 2026), ("今年1月5日", 2026)]:
         d = create_draft(
             Findings(

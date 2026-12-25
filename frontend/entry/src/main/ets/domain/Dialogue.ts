@@ -41,6 +41,7 @@ export function workItems(state:State):Item[] {
   return state.schedule.items.filter(i=>live(i.status) && (i.kind==='FLEXIBLE'||i.kind==='PROJECT') && !state.deleted[i.id])
 }
 export function participate(i:Item,p:Preferences,now?:number):void {
+  if(i.kind!=='FLEXIBLE' && i.kind!=='PROJECT')return
   activatePending(i,p.timezone,now)
   if (!i.estimatedMinutes)i.estimatedMinutes=i.remainingMinutes=Math.min(30,p.preferredSessionMinutes)
 }

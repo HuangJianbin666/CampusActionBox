@@ -95,6 +95,9 @@ def details(d: Draft, s: Snapshot) -> dict:
             if r not in s.preferences.rules
         ][:36]
     current = {b.id: b for b in s.blocks if b.status in ("ACTIVE", "BLOCKED")}
+    for op in d.operations:
+        if op.op == "UPSERT_BLOCK":
+            current[op.value.id] = op.value
     if d.plan:
         for o in d.plan.operations:
             if o.op == "CREATE_BLOCK":
@@ -146,7 +149,7 @@ def details(d: Draft, s: Snapshot) -> dict:
     return summary
 
 
-def result_text(d: Draft, previous: Draft | None = None, reply: str | None = None) -> str:
+def result_text(d: Draft, s: Snapshot, previous: Draft | None = None, reply: str | None = None) -> str:
     items = [op.value for op in d.operations if op.op == "UPSERT_ITEM"]
     steps = [op.value for op in d.operations if op.op == "UPSERT_STEP"]
     pending = sum(bool(i.pendingTime or i.pendingCourses) for i in items)
@@ -194,15 +197,44 @@ def result_text(d: Draft, previous: Draft | None = None, reply: str | None = Non
         parts.append(f"已整理 {len(items)} 项日程。" if items else d.summary)
         if steps:
             parts.append(f"已拆分为 {len(steps)} 个步骤。")
+    single = items[0] if len(items) == 1 and items[0].kind == "FIXED" else None
+    if single:
+        block = next(
+            (op.value for op in d.operations if op.op == "UPSERT_BLOCK" and op.value.itemId == single.id),
+            None,
+        )
+        hint = single.pendingTime
+        if block:
+            tz = zone(s.preferences.timezone)
+            start, end = block.startAt.astimezone(tz), block.endAt.astimezone(tz)
+            last = "" if start.date() == end.date() else f"{end.month}月{end.day}日 "
+            parts.append(f"时间为 {start.month}月{start.day}日 {start:%H:%M}–{last}{end:%H:%M}。")
+        elif hint and hint.localDate and hint.startMinute is not None:
+            h, m = divmod(hint.startMinute, 60)
+            parts.append(
+                f"已保留 {hint.localDate.month}月{hint.localDate.day}日 {h:02d}:{m:02d}，可以直接保存或补充时长。"
+            )
+            pending = 0
     if pending:
         parts.append(f"{pending} 项信息待定，可以先保存。")
     if d.planDeferred:
         parts.append("暂时没有可用规划，可以先保存。")
     elif d.plan:
-        if d.plan.operations:
-            parts.append(f"建议调整 {len(d.plan.operations)} 个时段。")
-        if d.plan.unscheduled:
-            parts.append(f"还有 {sum(u.remainingMinutes for u in d.plan.unscheduled)} 分钟待排。")
+        if (
+            d.plan.operations
+            and previous
+            and previous.plan
+            and previous.plan.operations == d.plan.operations
+        ):
+            parts.append("已保留原预览的执行时段。")
+        elif d.plan.operations:
+            subject = "其他日程" if single else ""
+            parts.append(f"{subject}建议调整 {len(d.plan.operations)} 个时段。")
+        # The solver also reports unrelated backlog already present in the calendar.
+        ids = {i.id for i in items}
+        missing = sum(u.remainingMinutes for u in d.plan.unscheduled if d.wholePlan or u.itemId in ids)
+        if missing:
+            parts.append(f"还有 {missing} 分钟待排。")
     for q in d.ambiguities:
         if q.message not in parts and (q.blocking or q.field == "instruction"):
             parts.append(q.message)

@@ -1,8 +1,8 @@
 import type { CalendarHint, CourseRule, Draft, Interval, Item, PendingCourse, PendingTime, Semester,
-  Snapshot, UpsertCourseRule, UpsertItem, DraftOperation } from './Contracts'
+  Snapshot, UpsertCourseRule, UpsertItem, UpsertStep, DraftOperation } from './Contracts'
 import type { State } from './State'
-import { copy, newItem } from './State'
-import { at, dateKey, hm, inDay, iso, live, minuteOf, ms, periodLabel, teachingWeeks, weekday } from './Time'
+import { copy, newBlock, newItem } from './State'
+import { at, dateKey, hm, inDay, iso, live, MINUTE, minuteOf, ms, periodLabel, teachingWeeks, weekday } from './Time'
 import { requireRule } from './Rules'
 
 // Pending sessions retain their IDs when bound, including after restart and backup.
@@ -326,11 +326,26 @@ function relativeDayInText(raw:string,today:string):string|null {
   return null
 }
 
+function chineseNumber(text:string):number {
+  if(/^\d+$/.test(text))return Number(text)
+  const digits='零一二三四五六七八九'
+  const t=text.replace('两','二').replace('〇','零')
+  const ten=t.indexOf('十')
+  if(ten<0)return digits.indexOf(t.slice(-1))
+  return (ten?digits.indexOf(t[0]):1)*10+(ten+1<t.length?digits.indexOf(t[ten+1]):0)
+}
+
+const CLOCK_NUMBER='(?:\\d{1,2}|[一二三四五]?十[一二三四五六七八九]?|[零〇]?[一二三四五六七八九两零])'
+const CLOCK_PATTERN='(?:(上午|早上|早晨|中午|下午|晚上|傍晚|今晚|明晚|凌晨)\\s*)?(?<![\\d周期])('+
+  CLOCK_NUMBER+')\\s*(?:[:：](\\d{2})(?!\\d)|(?:点钟?|时(?!间))(半|一刻|三刻|'+CLOCK_NUMBER+'分?)?)'
+
 function clockMinuteOf(period:string,hourText:string,colonMin:string,dianMin:string):number|null {
-  let hour=Number(hourText)
-  const mins=colonMin?Number(colonMin):dianMin==='半'?30:dianMin?Number(dianMin.replace(/\D/g,'')):0
+  let hour=chineseNumber(hourText)
+  const mins=colonMin?Number(colonMin):dianMin==='半'?30:dianMin==='一刻'?15:dianMin==='三刻'?45:
+    dianMin?chineseNumber(dianMin.replace('分','')):0
   if (hour<0 || hour>24 || mins<0 || mins>59) return null
-  if (['下午','晚上','傍晚'].includes(period) && hour>=1 && hour<=11) hour+=12
+  if (['下午','晚上','傍晚','今晚','明晚'].includes(period) && hour>=1 && hour<=11) hour+=12
+  else if(period==='凌晨' && hour===12)hour=0
   else if (period==='中午' && hour>=1 && hour<=5) hour+=12
   const total=hour*60+mins
   return total>=0 && total<=1440?total:null
@@ -349,14 +364,14 @@ export function inferTextTiming(text:string,now:number,zone:string):TextTiming|n
   const day=explicit.length===1?explicit[0]:!explicit.length?relativeDayInText(raw,today):null
   if (!day) return null
   let startMin:number|null=null,endMin:number|null=null
-  const range=raw.match(/(上午|早上|早晨|中午|下午|晚上|傍晚)?\s*(\d{1,2})(?:[:：](\d{2})|点(半|\d{1,2}分?)?)\s*[-~—–～至到]\s*(上午|早上|早晨|中午|下午|晚上|傍晚)?\s*(\d{1,2})(?:[:：](\d{2})|点(半|\d{1,2}分?)?)/)
+  const range=raw.match(new RegExp(CLOCK_PATTERN+'\\s*[-~—–～至到]\\s*'+CLOCK_PATTERN))
   if (range) {
     const p1=range[1] ?? '',p2=range[5] ?? p1
     startMin=clockMinuteOf(p1,range[2],range[3] ?? '',range[4] ?? '')
     endMin=clockMinuteOf(p2,range[6],range[7] ?? '',range[8] ?? '')
     if (startMin!==null && endMin!==null && endMin<=startMin && !range[5] && endMin+720<=1440) endMin+=720
   } else {
-    const single=/(上午|早上|早晨|中午|下午|晚上|傍晚)?\s*(\d{1,2})(?:[:：](\d{2})|点(半|\d{1,2}分?)?)/g
+    const single=new RegExp(CLOCK_PATTERN,'g')
     const found:number[]=[]
     let m:RegExpExecArray|null
     while ((m=single.exec(raw))!==null) {
@@ -367,11 +382,40 @@ export function inferTextTiming(text:string,now:number,zone:string):TextTiming|n
   }
   return {
     hint:{localDate:day,startMinute:startMin===1440?0:startMin,endMinute:endMin===1440?null:endMin,minutes:null,relativeDay:null},
-    deadline:/截止|之前|前交|前提交|前完成|以前|ddl/i.test(raw)
+    deadline:/截止|截至|最迟|最晚|不晚于|之前|以前|前\s*(?:交|提交|完成)|ddl/i.test(raw)
   }
 }
 
+// If recognition is unavailable, never turn a single explicit handoff into a day of free slots.
+export function preserveRawPoint(d:Draft,i:Item,zone:string,reference:number,now:number,id:string):boolean {
+  if(!reference || !needsTextParse(i) || i.kind!=='FLEXIBLE' ||
+    d.operations.some(o=>o.op==='UPSERT_STEP' && (o as UpsertStep).value.itemId===i.id))return false
+  const raw=sourceTextOf(i)
+  if(!/提交|上交|交.{0,12}(?:作业|报告|表|材料)|取件|取快递|还书|签到|打卡|抢课|抢票|报到|打电话|准时/.test(raw) ||
+    /最早|不早于|找空档|随时|完成|写完|做完|分步|拆解|准备|[；;\n]/.test(raw))return false
+  const timing=inferTextTiming(raw,reference,zone)
+  if(!timing || timing.deadline || timing.hint.endMinute!==null)return false
+  const hint=timing.hint
+  if(!hint.localDate || hint.startMinute===null)return false
+  const match=new RegExp(CLOCK_PATTERN).exec(raw)
+  if(!match || /^(整)?(前|后|之前|之后|以前|以后|起|左右|提醒|结束)/.test(raw.slice(match.index+match[0].length).trim()))return false
+  const clean=raw.replace(match[0],'').replace(/(?:提前|开始前)\s*[\d一二三四五六七八九十两]+\s*分钟|[\d一二三四五六七八九十两]+\s*分钟\s*(?:前|后)?(?:提醒|通知)/g,'')
+  const length=clean.match(new RegExp('('+CLOCK_NUMBER+'|\\d{3,4})\\s*分钟'))
+  const minutes=length?chineseNumber(length[1]):0
+  const start=at(hint.localDate,hint.startMinute,zone)
+  const end=start+minutes*MINUTE
+  i.kind='FIXED'
+  i.estimatedMinutes=i.remainingMinutes=null
+  i.pendingTime=hint
+  if(minutes>0 && minutes<=1440 && end>now) {
+    i.pendingTime=null
+    d.operations.push({op:'UPSERT_BLOCK',value:newBlock(id,i,start,end),expectedRevision:null})
+  }
+  return true
+}
+
 export function activatePending(i:Item,zone:string,now?:number):void {
+  if(i.kind==='FIXED' || i.kind==='COURSE')return
   let h=i.pendingTime
   if (!h) return
   let isDeadline=false

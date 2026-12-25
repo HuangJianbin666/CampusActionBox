@@ -1,7 +1,7 @@
 import { Model, uuid, action } from './Model'
 import { snapshot, copy, DraftRecord, State, Action } from '../domain/State'
 import { Draft, PlanRequest, Item, Ambiguity, DraftOperation, UpsertItem, UpsertStep } from '../domain/Contracts'
-import { isManual, onlyUntimed, repeatSource, confirmDraft, changedTargets, previewRequest, draftItems, draftSteps, DiffRow } from '../domain/Draft'
+import { isManual, onlyUntimed, repeatSource, confirmDraft, changedTargets, previewRequest, draftItems, draftSteps, draftBlocks, adoptAppointment, DiffRow } from '../domain/Draft'
 import { devicePlan } from '../data/Device'
 import { improve, solveChecked, Solution } from '../domain/Horizon'
 import { validatePlan } from '../domain/Planner'
@@ -9,8 +9,8 @@ import { requireRule } from '../domain/Rules'
 import { capturePreview, needsReviewFor, savedRows, canResumeWithoutPrompt, revisedInput, nonempty, priorPreview, fingerprint, unusedImages } from '../domain/SavedDrafts'
 import { autoSteps } from '../domain/AutoSteps'
 import { workingDraft, participate, workItems, remember, threadKey, planSummary } from '../domain/Dialogue'
-import { activatePending, needsTextParse, pendingItems, sourceTextOf, textDraft, upgradePreview } from '../domain/Pending'
-import { localInput } from '../domain/Views'
+import { activatePending, needsTextParse, pendingItems, preserveRawPoint, sourceTextOf, textDraft, timeHint, upgradePreview } from '../domain/Pending'
+import { localInput, windowLabel } from '../domain/Views'
 import { calibrate } from '../domain/Calibration'
 import { ImportStage, ImportStageId, stageLabel } from '../domain/ImportProgress'
 
@@ -418,6 +418,13 @@ export class ImportFlow {
     }
   }
 
+  private appointmentReply(d:Draft,item:Item):string {
+    if(item.kind!=='FIXED')return ''
+    if(item.pendingTime)return '已保留 '+timeHint(item.pendingTime)+'，可以补充时长。'
+    const b=draftBlocks(d,item.id)[0]
+    return b?'已按指定时间安排在 '+windowLabel({startAt:b.startAt,endAt:b.endAt},this.vm.zone)+'。':''
+  }
+
   async whole(include:string[]=[],instruction:string='',focus:string=''):Promise<void> {
     if (this.busy) return
     await this.save()
@@ -446,8 +453,9 @@ export class ImportFlow {
       for(const i of draftItems(d))if(!i.estimatedMinutes)participate(i,this.vm.schedule.preferences,now)
       this.busy='正在规划各步时间'
       await this.propose(d)
+      const exact=items.length===1?this.appointmentReply(d,draftItems(d)[0]):''
       d.conversation=(d.conversation ?? []).concat([{user:focus?'只规划「'+items[0].title+'」':'结合我的日程规划未来的时间',
-        assistant:(n?'已拆出 '+n+' 个步骤。':'')+planSummary(d.plan)+' 已确定的安排、课程和锁定时段保持不变。'}]).slice(-12)
+        assistant:exact || (n?'已拆出 '+n+' 个步骤。':'')+planSummary(d.plan)+' 已确定的安排、课程和锁定时段保持不变。'}]).slice(-12)
       await this.accept(d,false)
       this.vm.go('preview')
       if(instruction.trim()) {
@@ -495,15 +503,20 @@ export class ImportFlow {
       dependencies:copy(d.dependencies.filter(e=>stepIds.has(e.predecessorId) && stepIds.has(e.successorId))),
       dependencyReplaceItemIds:existingSteps.length?[i.id]:[],ambiguities:[],plan:null,summary:d.summary
     }
-    const refNote=this.record.referenceAt && !this.record.supplement?
-      '（通知发布时间：'+localInput(this.record.referenceAt,this.vm.zone)+'）':''
+    const source=this.vm.data.sources.find(x=>x.id===this.vm.data.sourceIds[i.id])
+    const published=source?.referenceAt ?? this.record.referenceAt
+    const created=source?(source.kind==='TEXT'?source.time:0):(!this.record.images.length?this.record.createdAt:0)
+    const refNote=published?'（通知发布时间：'+localInput(published,this.vm.zone)+'）':
+      created?'（原文记录时间：'+localInput(created,this.vm.zone)+'）':''
+    const fallback=():number|null=>preserveRawPoint(d,i,this.vm.zone,published ?? created,Date.now(),uuid())?0:null
     const prompt='结合原文中的日期、时间段、截止时间、地点、预计用时和关联课程等信息补全第 1 项并自动规划'+refNote+'：'+raw
     try {
       const requestId=uuid()
       const refined=await this.vm.client.refine(single,req,prompt,requestId)
-      if (refined.id!==single.id || refined.draftRevision!==single.draftRevision+1 || refined.replyOnly) return null
+      if (refined.id!==single.id || refined.draftRevision!==single.draftRevision+1 || refined.replyOnly) return fallback()
+      if(adoptAppointment(d,itemOp,refined))return 0
       const ri=draftItems(refined).find(v=>v.id===i.id)
-      if (!ri || !['FLEXIBLE','PROJECT'].includes(ri.kind) || ri.pendingTime) return null
+      if (!ri || !['FLEXIBLE','PROJECT'].includes(ri.kind) || ri.pendingTime) return fallback()
       itemOp.value=copy(ri)
       let added=0
       const newStepOps=refined.operations.filter(o=>o.op==='UPSERT_STEP' && (o as UpsertStep).value.itemId===i.id) as UpsertStep[]
@@ -516,7 +529,7 @@ export class ImportFlow {
       }
       return added
     } catch (_) {
-      return null
+      return fallback()
     }
   }
 
@@ -549,7 +562,8 @@ export class ImportFlow {
       d.baseRevision=this.vm.schedule.revision
       this.busy='正在规划各步时间'
       await this.propose(d)
-      const reply=(n?'已将「'+target.title+'」拆为 '+n+' 步。':'按现有工作量安排。')+planSummary(d.plan)
+      const reply=this.appointmentReply(d,target) ||
+        (n?'已将「'+target.title+'」拆为 '+n+' 步。':'按现有工作量安排。')+planSummary(d.plan)
       d.conversation=(d.conversation ?? []).concat([{user:'自动规划「'+target.title+'」',assistant:reply}]).slice(-12)
       await this.accept(d,true)
     } catch(e) {this.error=(e as Error).message}

@@ -159,6 +159,82 @@ def main():
         assert block["startAt"].startswith("2026-12-01T15:00") and block["endAt"].startswith("2026-12-01T15:45")
         assert list_of(done,"ITEM")[0]["location"]=="A205"
         print("PASS incomplete meeting, explicit reminder and later duration and location",flush=True)
+    if "action_time" in selected:
+        case=baseline()
+        case.update(now="2026-12-26T04:02:00+08:00",horizonEnd="2027-01-02T04:02:00+08:00")
+        d=call("ai/import/analyze",dict(snapshot=case,referenceAt=None,text="明天上午十点交作业"))
+        [item]=list_of(d,"ITEM")
+        assert not item["deadlineAt"] and not list_of(d,"BLOCK") and not d["plan"]
+        assert item["pendingTime"]["localDate"]=="2026-12-27" and item["pendingTime"]["startMinute"]==600
+        changed=call("ai/draft/refine",dict(snapshot=case,draft=d,instruction="任务为15分钟"))
+        [block]=list_of(changed,"BLOCK")
+        assert block["itemId"]==item["id"] and block["mobility"]=="IMMUTABLE"
+        assert block["startAt"].startswith("2026-12-27T10:00") and block["endAt"].startswith("2026-12-27T10:15")
+        assert not changed["plan"]["operations"]
+        due=call("ai/import/analyze",dict(snapshot=case,referenceAt=None,text="明天上午十点前交作业，需要15分钟"))
+        [task]=list_of(due,"ITEM")
+        assert task["deadlineAt"].startswith("2026-12-27T10:00") and not list_of(due,"BLOCK")
+        assert due["plan"]["operations"] and all(o["block"]["endAt"]<=task["deadlineAt"] for o in due["plan"]["operations"])
+        print("PASS submission fixed at 2026-12-27 10:00–10:15 vs flexible work before 10:00",flush=True)
+        pending=call("ai/import/analyze",dict(snapshot=case,referenceAt=None,text="交作业"))
+        for line in ("明天上午十点","任务为15分钟"):
+            pending=call("ai/draft/refine",dict(snapshot=case,draft=pending,instruction=line))
+        [b]=list_of(pending,"BLOCK")
+        assert b["startAt"]==block["startAt"] and b["endAt"]==block["endAt"]
+        assert "10:00–10:15" in pending["conversation"][-1]["assistant"]
+        print("PASS time and duration supplied in separate turns",flush=True)
+        mixed=call("ai/import/analyze",dict(snapshot=case,referenceAt=None,
+            text="明天8点抢课，持续5分钟。明天10点半去驿站取件，耗时10分钟。明天下午四点给老师打电话，预计15分钟。"))
+        assert sorted((b["startAt"][:16],b["endAt"][:16]) for b in list_of(mixed,"BLOCK"))==[
+            ("2026-12-27T08:00","2026-12-27T08:05"),("2026-12-27T10:30","2026-12-27T10:40"),
+            ("2026-12-27T16:00","2026-12-27T16:15")]
+        print("PASS enrollment, parcel pickup and phone call stay on their stated clocks",flush=True)
+    if "followup" in selected:
+        def update(draft,line):
+            result=call("ai/draft/refine",dict(snapshot=s,draft=draft,instruction=line))
+            assert result["id"]==draft["id"] and result["draftRevision"]==draft["draftRevision"]+1
+            return result
+
+        def single_slot(draft):
+            assert not draft["plan"]["unscheduled"]
+            [op]=draft["plan"]["operations"]
+            return op["block"]["startAt"][:16],op["block"]["endAt"][:16]
+
+        point=call("ai/import/analyze",dict(snapshot=s,referenceAt=None,text="明天上午十点交作业，持续15分钟"))
+        adjusted=update(point,"改到后天下午三点")
+        adjusted=update(adjusted,"只改地点到明德楼 A102，时间不变，提前十分钟提醒")
+        adjusted=update(adjusted,"再延长十分钟")
+        [fixed]=list_of(adjusted,"BLOCK")
+        assert fixed["startAt"][:16]=="2026-12-02T15:00" and fixed["endAt"][:16]=="2026-12-02T15:25"
+        due=update(adjusted,"把它改成后天下午四点前交，时间由你安排")
+        [task]=list_of(due,"ITEM")
+        assert not list_of(due,"BLOCK") and task["deadlineAt"][:16]=="2026-12-02T16:00"
+        assert task["estimatedMinutes"]==25 and due["plan"]["operations"]
+        pinned=update(due,"改回后天下午四点整交，不要提前，持续15分钟")
+        [item]=list_of(pinned,"ITEM")
+        [fixed]=list_of(pinned,"BLOCK")
+        assert item["id"]==task["id"] and not item["deadlineAt"] and item["reminderMinutes"]==10
+        assert "A102" in item["location"] and fixed["startAt"][:16]=="2026-12-02T16:00"
+        assert fixed["endAt"][:16]=="2026-12-02T16:15" and not pinned["plan"]["operations"]
+        print("PASS move, reminder, duration, deadline and point round trip",flush=True)
+
+        words=call("ai/import/analyze",dict(snapshot=s,referenceAt=None,
+            text="自动规划在明天下午一点到三点背单词，预计60分钟，不要拆步骤"))
+        assert not list_of(words,"STEP") and single_slot(words)==("2026-12-01T13:00","2026-12-01T14:00")
+        busy=update(words,"明天下午一点到两点有班会，请新增并避开这个时间")
+        assert len(list_of(busy,"BLOCK"))==1 and single_slot(busy)==("2026-12-01T14:00","2026-12-01T15:00")
+        free=update(busy,"取消刚才新增的班会，空出的时间重新排")
+        assert not list_of(free,"BLOCK") and single_slot(free)==single_slot(words)
+        moved=update(free,"把背单词改到后天同样的时段")
+        assert single_slot(moved)==("2026-12-02T13:00","2026-12-02T14:00")
+        print("PASS add and cancel conflict, reuse free time and reschedule without splitting",flush=True)
+        slot=moved["plan"]["operations"][0]["block"]
+        slot.update(startAt="2026-12-02T13:30:00+08:00",endAt="2026-12-02T14:30:00+08:00")
+        details=update(moved,"只把地点改到图书馆 A102，提前十分钟提醒我，其他不变")
+        [work]=list_of(details,"ITEM")
+        assert "A102" in work["location"] and work["reminderMinutes"]==10
+        assert details["plan"]["operations"]==moved["plan"]["operations"]
+        print("PASS manual slot survives a location and reminder edit",flush=True)
     if "replan" in selected:
         data=json.loads((ROOT/"contracts/fixtures/plan-request.json").read_text())
         proposal=call("schedule/replan",data,"PlanResult")

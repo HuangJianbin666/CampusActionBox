@@ -78,6 +78,8 @@ export struct Preview {
     if(this.flow.record.supplement)return n===1?'调整「'+this.flow.items[0].title+'」':'补充 '+n+' 项日程信息'
     if(this.flow.items.some(v=>v.pendingTime || v.pendingCourses?.length))return '识别到 '+n+' 项，可以先导入'
     if (!this.viewDraft.operations.length) return this.viewDraft.plan?'整体规划预览':'未发现可导入的事项'
+    if (n===1 && slots===1 && this.flow.items[0].kind==='FIXED' && draftBlocks(this.viewDraft,this.flow.items[0].id).length)
+      return '已按指定时间安排'
     return (n?'识别到 '+n+' 项':'请核对日程变更')+(slots?'，建议 '+slots+' 个时段':'')
   }
   @Computed
@@ -347,7 +349,8 @@ export struct Preview {
       }
       if (this.viewDraft.plan) {
         ForEach(this.viewDraft.plan?.unscheduled ?? [],(v:Unscheduled)=>{
-          Text((draftSteps(this.viewDraft,v.itemId).find(x=>x.id===v.stepId)?.title ??
+          Text((!this.flow.record.manualPlan && !this.flow.items.some(i=>i.id===v.itemId)?'已有日程 · ':'')+
+            (draftSteps(this.viewDraft,v.itemId).find(x=>x.id===v.stepId)?.title ??
             this.flow.items.find(i=>i.id===v.itemId)?.title ?? this.vm.item(v.itemId)?.title ?? '')+'  ·  '+
             duration(v.remainingMinutes)+' 待排，'+reasonText(v.reason)).fontSize(14).fontColor(SUB).width('100%')
         })

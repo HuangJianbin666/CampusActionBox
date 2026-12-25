@@ -26,6 +26,20 @@ export function draftRules(d:Draft,itemId:string):CourseRule[] {
 export function draftBlocks(d:Draft,itemId:string):Block[] {
   return d.operations.filter(x=>x.op==='UPSERT_BLOCK').map(x=>(x as UpsertBlock).value).filter(b=>b.itemId===itemId)
 }
+// A raw note can resolve to an appointment. Keep its time together with the original item ID.
+export function adoptAppointment(d:Draft,op:UpsertItem,answer:Draft):boolean {
+  const id=op.value.id
+  const item=draftItems(answer).find(i=>i.id===id)
+  if(!item || item.kind!=='FIXED' || op.value.kind!=='FLEXIBLE' || !op.value.pendingTime ||
+    draftSteps(d,id).length || draftBlocks(d,id).length || answer.ambiguities.some(q=>q.blocking))return false
+  const blocks=answer.operations.filter(o=>o.op==='UPSERT_BLOCK' && (o as UpsertBlock).value.itemId===id) as UpsertBlock[]
+  if(item.pendingTime) {
+    if(blocks.length || item.pendingTime.startMinute===null || !item.pendingTime.localDate)return false
+  } else if(blocks.length!==1 || blocks[0].expectedRevision!==null || blocks[0].value.mobility!=='IMMUTABLE')return false
+  op.value=copy(item)
+  for(const block of blocks)d.operations.push(copy(block))
+  return true
+}
 export function targetId(o:DraftOperation):string {
   if ('targetId' in o) return o.targetId
   if ('itemId' in o.value) return o.value.itemId
@@ -109,8 +123,10 @@ export function overlay(state:State,draft:Draft,now:number):State {
         const v=(o as UpsertItem).value
         const old=s.items.find(x=>x.id===v.id)
         requireRule(v.status==='PENDING' && !old || old && live(old.status) && v.status===old.status &&
-          (old.kind===v.kind || old.kind==='FLEXIBLE' && v.kind==='FIXED' && old.pendingTime && !v.pendingTime &&
-          !s.steps.some(x=>x.itemId===v.id) && draftBlocks(draft,v.id).some(b=>b.mobility==='IMMUTABLE')),
+          (old.kind===v.kind || old.kind==='FLEXIBLE' && v.kind==='FIXED' && old.pendingTime &&
+          !s.steps.some(x=>x.itemId===v.id) && (v.pendingTime?
+          !!v.pendingTime.localDate && v.pendingTime.startMinute!==null:
+          draftBlocks(draft,v.id).some(b=>b.mobility==='IMMUTABLE'))),
           '不能通过识别改写完成状态或已有安排的时间规则')
         upsert(s.items,v,o.expectedRevision)
         break

@@ -9,6 +9,7 @@ from uuid import uuid4
 from rapidfuzz.fuzz import ratio
 
 from .shapes import Finding, Part, PreferencePatch
+from .time_evidence import CLOCK, action_clock, day_only_action, fixed_time_evidence, stated_step_minutes
 from ..dto import (
     Ambiguity,
     Preferences,
@@ -19,7 +20,7 @@ from ..dto import (
     Item,
     Snapshot,
 )
-from ..scheduler.timebox import check, zone
+from ..scheduler.timebox import check, exact, local, zone
 from ..scheduler.ordering import estimate, topology
 
 
@@ -364,34 +365,6 @@ def relative_day(text: str, ref: date) -> date | None:
     return None
 
 
-_DURATION = (
-    r"(?:\d+(?:\.\d+)?|[一二三四五六七八九十两半]+)\s*(?:个半|个)?"
-    r"(?:小时|分钟|刻钟|分(?!之)|mins?\b|h(?:ours?)?\b)"
-)
-
-
-def fixed_time_evidence(text: str) -> tuple[bool, bool]:
-    """A reminder offset cannot give an activity an end time."""
-    raw = re.sub(
-        rf"(?:提前|开始前|会前|课前)\s*{_DURATION}|{_DURATION}\s*(?:前|后)?(?:提醒|通知)",
-        "",
-        text,
-        flags=re.IGNORECASE,
-    )
-    clocks = re.findall(
-        r"(?:[0-2]?\d|[一二三四五六七八九十两]+)\s*(?:[:：]\d{1,2}|点|时(?!间)|[ap]m\b)",
-        raw,
-        re.IGNORECASE,
-    )
-    compact_range = re.search(
-        r"(?<![\d-])[一二三四五六七八九十两\d]{1,3}\s*(?:点|时|[:：]\d\d)?\s*"
-        r"[-~—–～至到]\s*(?:上午|中午|下午|晚上)?\s*[一二三四五六七八九十两\d]{1,3}"
-        r"(?:点|时|[:：]\d\d)",
-        raw,
-    )
-    return len(clocks) >= 2 or bool(compact_range), bool(re.search(_DURATION, raw, re.IGNORECASE))
-
-
 def normalize_time(f: Finding, s: Snapshot, ref: datetime | None, has_images: bool) -> list[str]:
     if f.kind == "COURSE":
         if f.intent == "MOVE_CLASS" and re.search(
@@ -412,12 +385,60 @@ def normalize_time(f: Finding, s: Snapshot, ref: datetime | None, has_images: bo
     tz = zone(s.preferences.timezone)
     anchor = ref or f.publishedAt or (None if has_images else s.now)
     evidence = date_clause(f.evidence, f.originalTitle or f.title, f.kind)
-    base = f.startAt if f.kind == "FIXED" else f.deadlineAt
     today = (anchor or s.now).astimezone(tz).date()
     explicit = _explicit_dates(evidence, today)
     relative = relative_day(evidence, today)
     target = next(iter(explicit)) if len(explicit) == 1 else relative
     notices = []
+    if f.intent == "NEW" and f.steps:
+        for step in f.steps:
+            stated = stated_step_minutes(f.evidence, step.title)
+            if stated:
+                step.minutes = stated
+    action = f.title if f.kind == "FLEXIBLE" else ""
+    timing = action_clock(evidence, action) if f.intent == "NEW" else None
+    if (
+        timing
+        and f.steps
+        and (
+            timing.deadline
+            or re.search(r"步骤|规划|准备|分解|拆分|写作业|做作业|整理|制作|撰写", evidence)
+        )
+    ):
+        # Never collapse preparation explicitly requested by the user into a single handoff.
+        timing = None
+    if target and f.intent == "NEW" and not f.steps and day_only_action(evidence):
+        f.localDate = target if anchor or explicit else None
+        f.startAt = f.endAt = f.startClock = f.endClock = f.deadlineAt = None
+    elif timing and (
+        target or not (explicit or TEACHING_WEEK.search(evidence) or _DAY_TOKEN.search(evidence))
+    ):
+        # An upper bound alone would allow the solver to use any earlier day.
+        # Resolve the clock against the same local day as the rest of the notice.
+        stamp = (
+            exact(local(target, timing.minute_of_day, tz), tz)
+            if target and (anchor or explicit)
+            else None
+        )
+        if timing.deadline and stamp:
+            f.kind = "FLEXIBLE"
+            f.deadlineAt = stamp
+            f.startAt = f.endAt = None
+            f.startClock = f.endClock = None
+        elif not timing.deadline:
+            f.kind = "FIXED"
+            f.steps = []
+            f.deadlineAt = f.earliestStartAt = None
+            f.executionWindows = []
+            f.localDate = stamp.date() if stamp else None
+            f.startClock = "%02d:%02d" % divmod(timing.minute_of_day, 60)
+            f.startAt = stamp
+            f.endAt = f.endClock = None
+            if not fixed_time_evidence(CLOCK.sub("", evidence))[1]:
+                f.minutes = None
+        if timing.duration:
+            f.minutes = timing.duration
+    base = f.startAt if f.kind == "FIXED" else f.deadlineAt
     if f.kind == "FIXED":
         clock_range, length = fixed_time_evidence(evidence)
         if not length:
