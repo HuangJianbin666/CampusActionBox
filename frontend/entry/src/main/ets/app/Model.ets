@@ -18,9 +18,10 @@ import { Action, Change, DraftRecord, State, emptyState } from '../domain/State'
 import { Item, Block, Snapshot } from '../domain/Contracts'
 import { repairAfterCommand } from '../domain/Planner'
 import { activeEvent, finish, reopen, cancel, cancelMany } from '../domain/Lifecycle'
-import { followToday, configureZone, dateKey, ms, inDay, at, calendar } from '../domain/Time'
+import { followToday, configureZone, dateKey, ms, inDay, at, calendar, live } from '../domain/Time'
 import { inbox, hasUnreadAlert } from '../domain/Inbox'
 import { parts, totals, Totals, DayView, dayView, taskList } from '../domain/Views'
+import { isTimePoint } from '../domain/Pending'
 
 export class Route {
   id: string = ''
@@ -123,7 +124,7 @@ export class Model {
         if (!this.ready || this.data.schedule.revision!==state.schedule.revision) refreshCards(state).catch(()=>{})
         if (this.ready && this.motion(1) && this.committing.size && this.data.completions.length<state.completions.length) {
           const oldRows=this.tab===1?taskList(this.data,this.now,this.filter,this.search,this.courseFilter):[]
-          const out=departures(this.data,state,this.committing,this.day.day,this.tab===0?this.day.blocks:[],oldRows)
+          const out=departures(this.data,state,this.committing,this.day.day,this.tab===0?this.day.timeline:[],oldRows)
           if (out.length) {
             this.leaving=this.leaving.concat(out)
             const id=setTimeout(()=>{
@@ -346,7 +347,7 @@ export class Model {
   }
   locateStart(i:Item):void {
     const h=i.pendingTime
-    if(!h?.localDate || h.startMinute===null || h.endMinute!==null)return
+    if(!isTimePoint(i) || !h?.localDate || !live(i.status))return
     this.lastTab=-1
     this.focusDay=h.localDate
     this.focusId='point:'+i.id

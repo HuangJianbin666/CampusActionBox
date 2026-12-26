@@ -7,7 +7,7 @@ import pytest
 from test_partial import empty
 
 from campus.ai.conversation import details, result_text
-from campus.ai.drafts import create_draft, initial_request, overlay, refine, values
+from campus.ai.drafts import create_draft, initial_request, overlay, refine, refine_context, values
 from campus.ai.partial import allow_partial
 from campus.ai.shapes import Edit, Finding, Findings, Part, PreferencePatch, Refinement, RulePatch, Three
 from campus.boundary import validator
@@ -74,6 +74,7 @@ def test_submission_then_duration_never_uses_an_earlier_slot(client, monkeypatch
     assert item["deadlineAt"] is None
     assert item["pendingTime"]["localDate"] == "2026-12-27" and item["pendingTime"]["startMinute"] == 600
     assert not d["plan"] and not any(a["blocking"] for a in d["ambiguities"])
+    assert "课表" in d["conversation"][0]["assistant"] and "补充" not in d["conversation"][0]["assistant"]
     result = client.post(
         "/api/v1/ai/draft/refine",
         json={"requestId": "second", "snapshot": snap, "draft": d, "instruction": "任务为15分钟"},
@@ -286,6 +287,25 @@ def test_point_is_not_a_day_early_and_other_backlog_does_not_leak_into_reply(cal
     assert d.plan.unscheduled[0].itemId == calendar.items[0].id
     assert "待排" not in result_text(d, calendar)
     assert "12月27日 10:00–10:15" in result_text(d, calendar)
+
+
+def test_point_is_complete_in_mixed_import_and_followup(calendar):
+    events = [
+        Finding(title="交作业", evidence="明天上午十点交作业", kind="FIXED", startAt=at("27T10:00")),
+        Finding(title="夜间签到", evidence="明天零点签到", kind="FIXED", startAt=at("27T00:00")),
+        Finding(title="班会", evidence="明天班会", kind="FIXED"),
+    ]
+    d = create_draft(Findings(items=events), calendar, None, False)
+    allow_partial(d, calendar)
+    assert "1 项信息待定" in result_text(d, calendar)
+    first, midnight, unknown = refine_context(d, calendar)
+    assert first["timePoint"] == "2026-12-27T10:00" and "timeUnspecified" not in first
+    assert midnight["timePoint"] == "2026-12-27T00:00"
+    assert unknown["timeUnspecified"] and "timePoint" not in unknown
+    assert not values(d, "BLOCK") and initial_request(calendar, d, "check") is None
+    updated = refine(d, calendar, Refinement(edits=[Edit(index=1, location="A302")]), "交作业地点在A302")
+    assert refine_context(updated, calendar)[0]["timePoint"] == first["timePoint"]
+    assert not values(updated, "BLOCK") and "1 项信息待定" in result_text(updated, calendar, d)
 
 
 def test_date_alone_can_only_use_that_day_when_asked_to_plan(calendar):

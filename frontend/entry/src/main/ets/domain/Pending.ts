@@ -5,10 +5,20 @@ import { copy, newBlock, newItem } from './State'
 import { at, dateKey, hm, inDay, iso, live, MINUTE, minuteOf, ms, periodLabel, teachingWeeks, weekday } from './Time'
 import { requireRule } from './Rules'
 
-// Pending sessions retain their IDs when bound, including after restart and backup.
+// pendingTime stores times without a Block, including fully specified instants in old backups.
+export function isTimePoint(i:Item):boolean {
+  const h=i.pendingTime
+  return i.kind==='FIXED' && !!h?.localDate && !h.relativeDay && h.startMinute!==null &&
+    h.endMinute===null && h.minutes===null
+}
+
+export function needsInfo(i:Item):boolean {
+  return !!i.pendingCourses?.length || (!!i.pendingTime && !isTimePoint(i))
+}
+
 export function pendingItems(s:Snapshot,hidden:string[]=[]):Item[] {
   const ignored=new Set(hidden)
-  return s.items.filter(i=>!ignored.has(i.id) && live(i.status) && (!!i.pendingCourses?.length || !!i.pendingTime))
+  return s.items.filter(i=>!ignored.has(i.id) && live(i.status) && needsInfo(i))
 }
 
 export function toSemester(h?:CalendarHint):Semester|undefined {
@@ -193,7 +203,7 @@ export function timeHint(h:PendingTime):string {
   if(h.startMinute===null && h.endMinute!==null)return day+'  '+hm(h.endMinute)+' 结束，开始待定'
   const start=h.startMinute===null?'时间待定':hm(h.startMinute)
   const end=h.endMinute!==null?'–'+hm(h.endMinute):h.minutes?' · '+h.minutes+' 分钟':''
-  return day+'  '+start+end+(h.startMinute!==null && !end?' 开始，结束待定':'')
+  return day+'  '+start+end
 }
 
 export function pendingOnDay(s:Snapshot,day:string):Item[] {
@@ -467,6 +477,8 @@ export interface StartPoint {
   minute:number
   title:string
   place:string
+  revision:number
+  completed:boolean
 }
 
 export interface PointGroup {
@@ -480,9 +492,10 @@ export function startPoints(s:Snapshot,day:string,history=false):StartPoint[] {
   const rows:StartPoint[]=[]
   for (const i of s.items) {
     const h=i.pendingTime
-    if (!h || h.localDate!==day || h.startMinute===null || h.endMinute!==null ||
+    if (!h || h.localDate!==day || h.startMinute===null || !isTimePoint(i) ||
       !(live(i.status) || history && i.status==='COMPLETED')) continue
-    rows.push({day,minute:h.startMinute,itemId:i.id,title:i.title,place:i.location ?? ''})
+    rows.push({day,minute:h.startMinute,itemId:i.id,title:i.title,place:i.location ?? '',
+      revision:i.revision,completed:i.status==='COMPLETED'})
   }
   return rows.sort((a,b)=>a.minute-b.minute || a.itemId.localeCompare(b.itemId))
 }
@@ -511,7 +524,7 @@ export interface Guidance {
 }
 
 export function guidanceFor(s:Snapshot,i:Item|undefined,d?:Draft):Guidance {
-  if(!i)return {missing:'',effect:'',example:''}
+  if(!i || !needsInfo(i))return {missing:'',effect:'',example:''}
   const h=i.pendingTime
   if (i.kind==='COURSE') {
     const missing=new Set<string>()
@@ -536,13 +549,13 @@ export function guidanceFor(s:Snapshot,i:Item|undefined,d?:Draft):Guidance {
   }
   if(i.kind==='FLEXIBLE' || i.kind==='PROJECT')return {missing:'执行时间或规划意愿',
     effect:'任务已保留。可以只记下来，也可以让 AI 在空档中安排。',example:'预计 40 分钟，帮我找个空档'}
-  if(h && h.localDate && h.startMinute!==null)return {missing:'结束时间',effect:'课表会标出开始时间，暂不占用时长。',
-    example:'持续半小时'}
   if(h?.relativeDay)return {missing:'通知日期',effect:'补上发布时间后，才可以换算相对日期。',example:'这条通知是昨天发的'}
-  if(h && h.startMinute!==null)return {missing:h.endMinute===null?'日期、结束时间':'日期',
-    effect:'确定日期后才能在课表上定位。',example:'活动在明天，持续 45 分钟'}
-  return {missing:h?.localDate?'起止时间':'日期和时间',effect:'暂不占用时段，也不会触发开始提醒。',
-    example:h?.localDate?'下午 3 点开始，4 点结束':'明天下午 3 点开始，在 A302'}
+  if(h && h.startMinute!==null && !h.localDate)return {missing:'日期',
+    effect:'确定日期后就能在课表上定位。',example:'活动在明天'}
+  if(h?.localDate && h.startMinute!==null)return {missing:'有效时段',
+    effect:'请核对这段安排的日期和起止时间。',example:'改到明天下午 3 点到 4 点'}
+  return {missing:h?.localDate?'开始时间':'日期和时间',effect:'暂不占用时段，也不会触发开始提醒。',
+    example:h?.localDate?'下午 3 点开始':'明天下午 3 点开始，在 A302'}
 }
 
 export function incompleteSummary(items:Item[]):string {

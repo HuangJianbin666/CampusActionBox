@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
 from ..dto import Block, Draft, Interval, Item, PendingTime, Snapshot, UpsertBlock, UpsertItem, UpsertStep
 from ..scheduler.timebox import check, exact, local, zone
@@ -30,6 +30,22 @@ def minute(clock: str | None, stamp: datetime | None, tz) -> int | None:
     if stamp:
         v = stamp.astimezone(tz)
         return v.hour * 60 + v.minute
+    return None
+
+
+def time_point(item: Item) -> datetime | None:
+    """An exact local clock, independent of whether the item reserves an interval."""
+    h = item.pendingTime
+    if (
+        item.kind == "FIXED"
+        and h
+        and h.localDate
+        and not h.relativeDay
+        and h.startMinute is not None
+        and h.endMinute is None
+        and h.minutes is None
+    ):
+        return datetime.combine(h.localDate, time(*divmod(h.startMinute, 60)))
     return None
 
 

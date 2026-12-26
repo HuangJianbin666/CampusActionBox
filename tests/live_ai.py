@@ -119,9 +119,11 @@ def main():
         print("PASS greeting has no actions",flush=True)
     if "history" in selected:
         d=call("ai/recognize/text",dict(text="明天 15:00 在礼堂开会。",snapshot=s,referenceAt="2026-09-01T08:00:00+08:00"))
-        assert any(q["field"]=="endAt" and q["blocking"] for q in d["ambiguities"])
-        assert not list_of(d,"BLOCK")
-        print("PASS missing end remains unresolved",flush=True)
+        assert not any(q["field"]=="endAt" for q in d["ambiguities"])
+        [event]=list_of(d,"ITEM")
+        assert event["pendingTime"]["localDate"]=="2026-09-02" and event["pendingTime"]["startMinute"]==900
+        assert event["pendingTime"]["minutes"] is None and not list_of(d,"BLOCK")
+        print("PASS historical point stays on its original date without a fabricated duration",flush=True)
     if "dialogue" in selected:
         d=call("ai/import/analyze",dict(snapshot=s,referenceAt=None,
             text="自动规划周五下午五点前完成的数据结构实验报告，先整理数据，再写报告，最后校对。"))
@@ -166,6 +168,13 @@ def main():
         [item]=list_of(d,"ITEM")
         assert not item["deadlineAt"] and not list_of(d,"BLOCK") and not d["plan"]
         assert item["pendingTime"]["localDate"]=="2026-12-27" and item["pendingTime"]["startMinute"]==600
+        assert "课表" in d["conversation"][-1]["assistant"] and "待定" not in d["conversation"][-1]["assistant"]
+        located=call("ai/draft/refine",dict(snapshot=case,draft=d,instruction="地点改为 A302，提前十分钟提醒我"))
+        [same]=list_of(located,"ITEM")
+        assert same["id"]==item["id"] and same["pendingTime"]==item["pendingTime"] and not list_of(located,"BLOCK")
+        assert "A302" in same["location"] and same["reminderMinutes"]==10
+        assert "补充时长" not in located["conversation"][-1]["assistant"]
+        print("PASS point with location and reminder needs no end or plan",flush=True)
         changed=call("ai/draft/refine",dict(snapshot=case,draft=d,instruction="任务为15分钟"))
         [block]=list_of(changed,"BLOCK")
         assert block["itemId"]==item["id"] and block["mobility"]=="IMMUTABLE"

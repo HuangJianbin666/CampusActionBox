@@ -9,7 +9,7 @@ import { requireRule } from '../domain/Rules'
 import { capturePreview, needsReviewFor, savedRows, canResumeWithoutPrompt, revisedInput, nonempty, priorPreview, fingerprint, unusedImages } from '../domain/SavedDrafts'
 import { autoSteps } from '../domain/AutoSteps'
 import { workingDraft, participate, workItems, remember, threadKey, planSummary } from '../domain/Dialogue'
-import { activatePending, needsTextParse, pendingItems, preserveRawPoint, sourceTextOf, textDraft, timeHint, upgradePreview } from '../domain/Pending'
+import { activatePending, isTimePoint, needsInfo, needsTextParse, pendingItems, preserveRawPoint, sourceTextOf, textDraft, timeHint, upgradePreview } from '../domain/Pending'
 import { localInput, windowLabel } from '../domain/Views'
 import { calibrate } from '../domain/Calibration'
 import { ImportStage, ImportStageId, stageLabel } from '../domain/ImportProgress'
@@ -420,7 +420,7 @@ export class ImportFlow {
 
   private appointmentReply(d:Draft,item:Item):string {
     if(item.kind!=='FIXED')return ''
-    if(item.pendingTime)return '已保留 '+timeHint(item.pendingTime)+'，可以补充时长。'
+    if(item.pendingTime)return (isTimePoint(item)?'已按指定时间安排在 ':'已保留 ')+timeHint(item.pendingTime)+'。'
     const b=draftBlocks(d,item.id)[0]
     return b?'已按指定时间安排在 '+windowLabel({startAt:b.startAt,endAt:b.endAt},this.vm.zone)+'。':''
   }
@@ -685,10 +685,13 @@ export class ImportFlow {
         return
       }
       const record=copy(this.record)
-      const count=draftItems(d).length
-      const pending=draftItems(d).filter(i=>(i.pendingTime || i.pendingCourses?.length) &&
+      const items=draftItems(d)
+      const count=items.length
+      const pending=items.filter(i=>needsInfo(i) &&
         !this.vm.data.options.hiddenPending?.includes(i.id)).length
-      const saved=count?(record.supplement?'已更新 ':'已保存 ')+count+' 项'+
+      const pointsOnly=count>0 && items.every(isTimePoint) && onlyUntimed(d)
+      const saved=pointsOnly?(record.supplement?'已更新 '+count+' 项':'已将 '+count+' 项加入课表'):
+        count?(record.supplement?'已更新 ':'已保存 ')+count+' 项'+
         (pending?'，其中 '+pending+' 项信息待定':''):'已更新日程'
       const a=action(this.vm.data,record.manualPlan?'MANUAL_PLAN':'IMPORT',!record.manualPlan?
         saved+(this.rows.length?'，调整 '+this.rows.length+' 个时段':''):'已应用新的规划',record.id,record.manualPlan?'MANUAL':'INITIAL')
@@ -699,8 +702,8 @@ export class ImportFlow {
       const ok=await this.vm.commit(a,(state:State,cmd:Action)=>confirmDraft(state,cmd,record),false)
       if (!ok) return
       this.vm.path.clear()
-      this.vm.notify(pending?'已保存，'+pending+' 项信息待定，补全后可完整生效。':a.description,
-        a.id,pending?'untimed':a.id)
+      const route=pending?'untimed':pointsOnly && count===1?'point:'+items[0].id:a.id
+      this.vm.notify(pending?'已保存，'+pending+' 项信息待定，补全后可完整生效。':a.description,a.id,route)
       this.load()
       for(const path of unusedImages(this.vm.data,this.vm.drafts,record))await this.vm.client.removeImage(path).catch(()=>{})
     } catch (e) {this.error=(e as Error).message || '预览已过期，请重新核对'}

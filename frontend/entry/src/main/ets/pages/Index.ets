@@ -118,10 +118,15 @@ struct Index {
         Row({space:6}) {
           Text(this.vm.toast).fontColor(Color.White).fontSize(15).maxLines(4).layoutWeight(1)
           if (this.vm.noticeKey) {
-            Button(this.vm.noticeKey==='untimed'?'去补充':this.vm.noticeKey==='drafts'?'查看':'详情').height(48).fontSize(14).backgroundColor(Color.Transparent).fontColor(Color.White)
+            Button(this.vm.noticeKey==='untimed'?'去补充':this.vm.noticeKey==='drafts'?'查看':
+              this.vm.noticeKey.startsWith('point:')?'看课表':'详情').height(48).fontSize(14).backgroundColor(Color.Transparent).fontColor(Color.White)
               .onClick(()=>{
                 if(this.vm.noticeKey==='drafts')this.vm.go('import','drafts')
                 else if(this.vm.noticeKey==='untimed')this.vm.go('untimed')
+                else if(this.vm.noticeKey.startsWith('point:')) {
+                  const item=this.vm.item(this.vm.noticeKey.slice(6))
+                  if(item)this.vm.locateStart(item)
+                }
                 else this.vm.go('changes',this.vm.noticeKey)
                 this.vm.toast=''
               })

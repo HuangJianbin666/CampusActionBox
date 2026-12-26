@@ -1,6 +1,7 @@
 import type { Block, CourseRule, CourseException, Step, Snapshot } from './Contracts'
 import type { Change } from './State'
 import { parseDelta } from './Changes'
+import { isTimePoint, timeHint } from './Pending'
 import { dateKey, hm, minuteOf, ms, periodLabel, teachingWeeks } from './Time'
 import { DAYS, duration, reasonText } from './Views'
 
@@ -69,7 +70,10 @@ export function changeCard(c:Change,s:Snapshot,focus=''):ChangeCard {
     const prior=old.items.find(v=>v.id===i.id)
     const verb=next.deleted[i.id]?'删除':!prior?'新增':i.status==='CANCELLED'?'取消':
       i.status==='COMPLETED'?'完成':'更新'
-    add('item:'+i.id,i.id,verb+' · '+compare(prior?.title ?? '',i.title))
+    const point=isTimePoint(i) && i.pendingTime?timeHint(i.pendingTime):''
+    const was=prior && isTimePoint(prior) && prior.pendingTime?timeHint(prior.pendingTime):''
+    add('item:'+i.id,i.id,verb+' · '+compare(prior?.title ?? '',i.title)+(point?'\n'+compare(was,point):''),
+      !!point && point!==was)
   }
   for(const i of old.items)if(!next.items.some(v=>v.id===i.id))add('item:'+i.id,i.id,'移除 · '+i.title)
   for(const x of next.steps) {

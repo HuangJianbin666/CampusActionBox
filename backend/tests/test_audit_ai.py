@@ -11,7 +11,7 @@ from PIL import Image
 from campus.ai.drafts import create_draft, refine, values, overlay
 from campus.ai.provider import Provider, prepare_image
 from campus.ai.partial import allow_partial, resolve_time
-from campus.ai.semantics import preferences, closest
+from campus.ai.semantics import preferences, closest, issue
 from campus.ai.shapes import (
     Finding,
     Findings,
@@ -178,7 +178,8 @@ def test_invalid_legacy_start_hint_and_partial_midnight(plan):
     d = create_draft(Findings(items=[fixed(evidence="明天23:30开会", endAt=None)]), s, None, False)
     item = values(d, "ITEM")[0]
     item.pendingTime = None
-    d.ambiguities[-1].proposedValue = "invalid"
+    # Recreate an older draft explicitly. New points no longer generate an endAt issue.
+    d.ambiguities.append(issue(item.id, "endAt", "请补充有效的结束时间。", True, "invalid"))
     allow_partial(d, s)
     assert item.pendingTime.startMinute is None
     resolve_time(

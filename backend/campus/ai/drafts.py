@@ -57,6 +57,7 @@ from .partial import (
     pending_window,
     recover_action_start,
     resolve_time,
+    time_point,
 )
 from .academic import (
     Session,
@@ -306,7 +307,7 @@ def changed_course(d: Draft, f: Finding, s: Snapshot, old: Item):
     upsert(d, "COURSE_EXCEPTION", exception, previous)
 
 
-def fixed(d: Draft, i: Item, f: Finding, s: Snapshot):
+def fixed(d: Draft, i: Item, f: Finding, s: Snapshot, reference: datetime | None, images: bool):
     previous = next(
         (b for b in s.blocks if b.itemId == i.id and b.status == "ACTIVE" and b.mobility == "IMMUTABLE"),
         None,
@@ -319,6 +320,9 @@ def fixed(d: Draft, i: Item, f: Finding, s: Snapshot):
         f.startAt = f.startAt or previous.startAt
         f.endAt = f.endAt or previous.endAt
     if not f.startAt or not f.endAt or f.startAt >= f.endAt:
+        i.pendingTime = facts(f, s, reference, images)
+        if not previous and time_point(i):
+            return
         if not f.startAt:
             d.ambiguities.append(issue(i.id, "startAt", "请补充准确的开始时间。"))
         d.ambiguities.append(
@@ -345,6 +349,7 @@ def fixed(d: Draft, i: Item, f: Finding, s: Snapshot):
         revision=previous.revision if previous else 1,
     )
     upsert(d, "BLOCK", block, previous)
+    i.pendingTime = None
 
 
 def set_minutes(target: Item | Step, minutes: int, parts: list[Step] | None = None):
@@ -713,11 +718,7 @@ def create_draft(found: Findings, s: Snapshot, reference: datetime | None, image
         for question in f.questions:
             d.ambiguities.append(issue(item.id, "review", question, existing is not None))
         if f.kind == "FIXED":
-            fixed(d, item, f, s)
-            if not any(b.itemId == item.id for b in values(d, "BLOCK")):
-                item.pendingTime = facts(f, s, reference, images)
-            else:
-                item.pendingTime = None
+            fixed(d, item, f, s, reference, images)
         elif f.kind == "COURSE":
             course(d, item, f, s, existing, allow_append=allow_append_course)
         else:
@@ -1000,7 +1001,10 @@ def refine_context(d: Draft, s: Snapshot | None = None) -> list[dict]:
         issues = [q for q in d.ambiguities if q.targetId == i.id]
         if issues:
             brief["toCheck"] = [dict(field=q.field, message=q.message) for q in issues[:5]]
-        if i.pendingTime:
+        point = time_point(i)
+        if point:
+            brief["timePoint"] = point.isoformat(timespec="minutes")
+        elif i.pendingTime:
             brief["timeUnspecified"] = True
             brief["pendingTime"] = i.pendingTime.model_dump(mode="json", exclude_none=True)
         for q in issues:

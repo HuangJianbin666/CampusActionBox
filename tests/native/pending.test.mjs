@@ -1,20 +1,21 @@
 import {test} from 'node:test'
 import assert from 'node:assert/strict'
 import {DB,start,action,now} from './db.mjs'
-import {newItem,policy,snapshot} from '../../frontend/entry/src/main/ets/domain/State.ts'
+import {newBlock,newItem,policy,snapshot} from '../../frontend/entry/src/main/ets/domain/State.ts'
 import {calendar,dateKey,MINUTE,DAY,ms} from '../../frontend/entry/src/main/ets/domain/Time.ts'
 import {adoptAppointment,onlyUntimed,previewRequest,previewRows,confirmDraft,overlay} from '../../frontend/entry/src/main/ets/domain/Draft.ts'
 import {offline,repairAfterCommand} from '../../frontend/entry/src/main/ets/domain/Planner.ts'
-import {dayView,tasks,windowLabel} from '../../frontend/entry/src/main/ets/domain/Views.ts'
+import {dayView,taskList,tasks,windowLabel} from '../../frontend/entry/src/main/ets/domain/Views.ts'
 import {planningReason} from '../../frontend/entry/src/main/ets/domain/PlanView.ts'
 import {semester,saveTerm} from '../../frontend/entry/src/main/ets/domain/Settings.ts'
 import {unpack,pack} from '../../frontend/entry/src/main/ets/domain/Backup.ts'
 import {editData,saveFields} from '../../frontend/entry/src/main/ets/domain/Editor.ts'
 import {initialQuick,quickSave} from '../../frontend/entry/src/main/ets/domain/CalendarActions.ts'
 import {activatePending,emptyTime,hidePending,inferTextTiming,needsTextParse,pendingItems,pendingWindow,pointGroups,partialDraft,preserveRawPoint,startPoints,textDraft,upgradePreview,
-  guidanceFor,pendingOnDay} from '../../frontend/entry/src/main/ets/domain/Pending.ts'
-import {cancelMany} from '../../frontend/entry/src/main/ets/domain/Lifecycle.ts'
+  guidanceFor,isTimePoint,needsInfo,pendingOnDay,timeHint} from '../../frontend/entry/src/main/ets/domain/Pending.ts'
+import {cancelMany,finish} from '../../frontend/entry/src/main/ets/domain/Lifecycle.ts'
 import {changeCard} from '../../frontend/entry/src/main/ets/domain/ChangeView.ts'
+import {inbox} from '../../frontend/entry/src/main/ets/domain/Inbox.ts'
 import {participate,workingDraft} from '../../frontend/entry/src/main/ets/domain/Dialogue.ts'
 import {canSplit} from '../../frontend/entry/src/main/ets/domain/AutoSteps.ts'
 
@@ -32,31 +33,49 @@ async function commit(r,d,id='first',additional={}) {
   return r.command(a,(s,cmd)=>confirmDraft(s,cmd,rec))
 }
 
-test('a point has no duration, survives restart, hiding, backup and gets a real interval only after confirmation',async()=>{
+test('submission is a complete point across restart, backup, adding a duration and undo',async()=>{
   const db=new DB(),r=await start(db,repairAfterCommand)
-  const i=newItem('i','班会','FIXED',r.state.schedule.preferences)
+  const i=newItem('i','交作业','FIXED',r.state.schedule.preferences)
   i.pendingTime={...emptyTime(),localDate:'2026-11-30',startMinute:600}
   i.reminderMinutes=10
   const d=draft(r,[i])
   const initial=dayView(r.state,now,'').available
   assert.equal(onlyUntimed(d),true)
   assert.equal(await commit(r,d),true)
-  let reboot=await start(db,repairAfterCommand)
+  const reboot=await start(db,repairAfterCommand)
   assert.equal(reboot.state.lastPlan,null)
   assert.equal((await reboot.claim('REPLAN',now)).length,0)
   assert.equal(reboot.state.reminders.find(v=>v.desired==='SCHEDULED').at,now+110*MINUTE)
   const day=dayView(reboot.state,now,'')
   assert.equal(day.available,initial)
-  assert.equal(day.untimed[0].title,'班会')
-  await reboot.updateLocal(s=>hidePending(s,['i'],true),now)
-  reboot=await start(db)
-  assert.equal(pendingItems(reboot.state.schedule,reboot.state.options.hiddenPending).length,0)
+  assert.equal(day.untimed.length,0)
+  assert.equal(day.pending,1)
+  assert.equal(day.upcoming.title,'交作业')
+  assert.equal(day.upcoming.time,'10:00')
+  assert.equal(day.upcoming.block,undefined)
+  assert.equal(day.timeline.length,1)
+  assert.equal(dayView(reboot.state,now+120*MINUTE+30000,'').countdown,'现在')
+  assert.equal(dayView(reboot.state,now+121*MINUTE,'').upcoming,undefined)
+  assert.equal(tasks(reboot.state.schedule,now,3).length,0)
+  assert.equal(taskList(reboot.state,now,0,'','')[0].attention,false)
+  assert.equal(tasks(reboot.state.schedule,now)[0].pointAt,now+120*MINUTE)
+  assert.equal(timeHint(i.pendingTime),'2026-11-30  10:00')
+  assert.equal(guidanceFor(reboot.state.schedule,i).missing,'')
+  assert.equal(pendingItems(reboot.state.schedule).length,0)
+  const log=await reboot.findChange('confirmfirst')
+  assert.equal(JSON.parse(log.after).notes.missingInfo,0)
+  assert.match(changeCard(log,reboot.state.schedule).lines[0].label,/10:00/)
+  assert.ok(!changeCard(log,reboot.state.schedule).notes.some(n=>n.includes('待定')))
+  const alerts=inbox(reboot.state,[],[log],now).filter(row=>row.target==='i')
+  assert.equal(alerts.length,1)
+  assert.match(alerts[0].detail,/10:00/)
+  assert.ok(!alerts[0].id.startsWith('pending:'))
   assert.equal(startPoints(reboot.state.schedule,'2026-11-30')[0].minute,600)
   assert.equal(reboot.state.schedule.blocks.length,0)
   const restored=unpack(pack(reboot.state,now),now,'Asia/Shanghai')
   assert.equal(startPoints(restored.schedule,'2026-11-30')[0].itemId,'i')
-  await reboot.updateLocal(s=>hidePending(s,['i'],false),now)
-  const extra=partialDraft(reboot.state,pendingItems(reboot.state.schedule),'complete')
+  assert.equal(pendingItems(restored.schedule).length,0)
+  const extra=workingDraft(reboot.state,reboot.state.schedule.items,'complete')
   const fields=editData(reboot.state,'i','','',extra)
   fields.end='10:50'
   saveFields(reboot.state,fields,'interval',now,extra)
@@ -68,11 +87,80 @@ test('a point has no duration, survives restart, hiding, backup and gets a real 
   assert.equal(after.state.sources.length,1)
   assert.equal(after.state.sourceIds.i,'first')
   assert.equal(after.state.schedule.blocks.length,1)
+  assert.equal(startPoints(after.state.schedule,'2026-11-30').length,0)
+  assert.equal(dayView(after.state,now,'').timeline.length,1)
   assert.equal(after.state.reminders.filter(r=>r.desired==='SCHEDULED').length,1)
   assert.equal(ms(after.state.schedule.blocks[0].endAt),now+170*MINUTE)
   await after.undo(action('redo',2,'UNDO'),'confirmfill')
   assert.equal(after.state.schedule.blocks.length,0)
-  assert.equal(pendingItems(after.state.schedule).length,1)
+  assert.equal(pendingItems(after.state.schedule).length,0)
+  assert.equal(dayView(after.state,now,'').upcoming.time,'10:00')
+  assert.equal(after.state.reminders.filter(r=>r.desired==='SCHEDULED').length,1)
+})
+
+test('dated points sort with intervals, use fixed reminder preferences, and complete and reopen without a block',async()=>{
+  const r=await start()
+  await r.command(action('seed'),s=>{
+    const fixed=(id,minute)=>{
+      const i=newItem(id,id,'FIXED',s.schedule.preferences)
+      if(minute!==null)i.pendingTime={...emptyTime(),localDate:'2026-11-30',startMinute:minute}
+      s.schedule.items.push(i)
+      return i
+    }
+    s.options.fixedLead=30
+    const late=fixed('late',660)
+    late.reminderMinutes=-1
+    const block=fixed('meeting',null)
+    s.schedule.blocks.push(newBlock('span',block,now+90*MINUTE,now+150*MINUTE))
+    fixed('early',540)
+    fixed('inside',600)
+  })
+  const active=()=>r.state.reminders.filter(v=>v.key==='point:early' && v.desired==='SCHEDULED')
+  const day=()=>dayView(r.state,now,'')
+  assert.deepEqual(day().timeline.map(row=>row.itemId),['early','meeting','inside','late'])
+  assert.equal(day().upcoming.itemId,'early')
+  assert.equal(day().pending,4)
+  assert.equal(day().blocks.length,1)
+  assert.equal(day().notes.length,0)
+  assert.equal(active()[0].at,now+30*MINUTE)
+  assert.ok(!r.state.reminders.some(v=>v.itemId==='late'))
+  await r.command(action('done',1,'FINISH'),(s,a)=>finish(s,a,'early',null))
+  assert.equal(day().upcoming.itemId,'meeting')
+  assert.equal(day().pending,3)
+  assert.equal(day().done,1)
+  assert.equal(active().length,0)
+  assert.equal(startPoints(r.state.schedule,'2026-11-30').length,2)
+  assert.equal(startPoints(r.state.schedule,'2026-11-30',true).length,3)
+  await r.undo(action('undo',2,'UNDO'),'done')
+  assert.equal(active().length,1)
+  assert.equal(day().upcoming.itemId,'early')
+  assert.equal(day().blocks.length,1)
+})
+
+test('only a resolved fixed instant leaves pending, including midnight and previously ignored records',async()=>{
+  const r=await start()
+  const fixed=(id,h)=>({...newItem(id,id,'FIXED',r.state.schedule.preferences),pendingTime:{...emptyTime(),...h}})
+  const localDate='2026-12-01'
+  const point=fixed('midnight',{localDate,startMinute:0})
+  const day=fixed('day',{localDate})
+  const clock=fixed('clock',{startMinute:600})
+  const relative=fixed('relative',{relativeDay:'明天',startMinute:600})
+  const end=fixed('end',{localDate,endMinute:600})
+  const flex={...fixed('flex',{localDate,startMinute:600}),kind:'FLEXIBLE'}
+  assert.ok(isTimePoint(point) && !needsInfo(point))
+  for(const other of [day,clock,relative,end,flex])assert.ok(!isTimePoint(other) && needsInfo(other))
+  assert.equal(guidanceFor(r.state.schedule,clock).missing,'日期')
+  assert.equal(guidanceFor(r.state.schedule,day).missing,'开始时间')
+  await commit(r,draft(r,[point,day,relative,end]))
+  assert.equal(JSON.parse((await r.findChange('confirmfirst')).after).notes.missingInfo,3)
+  await r.updateLocal(s=>{s.options.hiddenPending=['midnight']},now)
+  const s=r.state.schedule
+  assert.deepEqual(pendingItems(s).map(i=>i.id),['day','relative','end'])
+  assert.deepEqual(pendingOnDay(s,localDate).map(i=>i.id),['day','end'])
+  assert.equal(startPoints(s,localDate)[0].minute,0)
+  assert.equal(dayView(r.state,now,localDate).upcoming.time,'00:00')
+  assert.equal(dayView(r.state,now,'').timeline.length,0)
+  assert.equal(dayView(r.state,now,localDate).timeline.length,1)
 })
 
 test('the submission time in preview, saved calendar and offline replan stays at the requested clock',async()=>{
@@ -214,7 +302,7 @@ test('multi-turn calendar completion makes all confirmed courses visible, undo r
   assert.deepEqual(await db.rows('PRAGMA foreign_key_check'),[])
 })
 
-test('a known day but no clock is listed only on that day, quick points group visually only',async()=>{
+test('quick points group visually only and never count as missing information',async()=>{
   const r=await start()
   const day='2026-11-30'
   for(let j=0;j<2;j++){
@@ -224,7 +312,8 @@ test('a known day but no clock is listed only on that day, quick points group vi
   }
   assert.equal(r.state.schedule.blocks.length,0)
   assert.equal(pointGroups(r.state.schedule,[day])[0].points.length,2)
-  assert.equal(pendingOnDay(r.state.schedule,day).length,2)
+  assert.equal(pendingOnDay(r.state.schedule,day).length,0)
+  assert.equal(dayView(r.state,now,'').timeline.length,2)
   assert.equal(pendingOnDay(r.state.schedule,'2026-12-01').length,0)
 })
 
@@ -244,7 +333,7 @@ test('a valid fixed appointment remains saveable if planners are unavailable',as
 test('selecting a subset of pending items supports batch ignore, subset supplement, and atomic batch delete with undo',async()=>{
   const db=new DB(),r=await start(db,repairAfterCommand)
   const a=newItem('a','班会','FIXED',r.state.schedule.preferences)
-  a.pendingTime={...emptyTime(),localDate:'2026-11-30',startMinute:600}
+  a.pendingTime={...emptyTime(),localDate:'2026-11-30'}
   a.reminderMinutes=10
   const b=newItem('b','算法课','COURSE',r.state.schedule.preferences)
   b.pendingCourses=[{id:'slotb',semesterId:null,weekday:1,startPeriod:1,endPeriod:2,weeks:[1,2],teacher:'王',location:'B201',parity:null}]
@@ -267,6 +356,7 @@ test('selecting a subset of pending items supports batch ignore, subset suppleme
   const subDraft=workingDraft(r.state,subset,'sub1')
   assert.deepEqual(subDraft.operations.map(o=>o.value.id),['a','c'])
   const fields=editData(r.state,'a','','',subDraft)
+  fields.start='2026-11-30 10:00'
   fields.end='10:50'
   saveFields(r.state,fields,'interval',now,subDraft)
   await commit(r,subDraft,'subfill',{supplement:true,hash:''})

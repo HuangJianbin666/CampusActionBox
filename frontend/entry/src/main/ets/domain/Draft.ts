@@ -232,7 +232,7 @@ export function isManual(record:DraftRecord):boolean {
   return record.manualPlan ?? (!record.images.length && !record.text && !record.hash)
 }
 
-// Untimed imports are a real transaction, independent of any solver response.
+// Both exact clock points and incomplete entries can be saved without an interval plan.
 export function onlyUntimed(d:Draft):boolean {
   const items=draftItems(d)
   return !!items.length && !d.temporaryPreferences && items.every(i=>!!i.pendingTime || !!i.pendingCourses?.length) &&
@@ -304,7 +304,7 @@ export function confirmDraft(state:State,action:Action,record:DraftRecord):void 
   requireRule(record.repeatedSource || !repeatSource(state,record.hash),'已存在同一来源，请重新预览')
   const proposed=overlay(state,d,action.at)
   if (onlyUntimed(d)) {
-    requireRule(!d.plan?.operations.length,'时间待定的日程不能移动已有时段')
+    requireRule(!d.plan?.operations.length,'本次导入不占用时长，不能移动已有时段')
     action.skipReplan=true
     action.plan=undefined
   } else if (d.planDeferred && !d.plan) {

@@ -117,12 +117,12 @@ export function assertDomain(s: Snapshot): void {
     requireRule(i.priority >= 0 && i.priority <= 100 && (i.importance ?? 50) >= 0 &&
       (i.importance ?? 50) <= 100, '重要程度应在 0 到 100 之间')
     if (i.pendingTime) {
-      requireRule(i.kind!=='COURSE' && !s.blocks.some(b=>b.itemId===i.id && occupied(b)),'时间待定的日程不能占用执行时段')
+      requireRule(i.kind!=='COURSE' && !s.blocks.some(b=>b.itemId===i.id && occupied(b)),'请核对日程，只有完整的时间区间才能占用时段')
       if(i.pendingTime.localDate) at(i.pendingTime.localDate,0,s.preferences.timezone)
     }
     if (i.kind === 'FIXED' && live(i.status)) {
       requireRule(s.blocks.filter(b=>b.itemId===i.id && occupied(b)).length===(i.pendingTime?0:1),
-        '请核对活动时间，待补活动不能同时占用时段')
+        '请核对固定日程的时间点或起止时间')
     }
     for(const r of i.pendingCourses ?? []) {
       requireRule(i.kind==='COURSE' && (!r.semesterId || calendars.some(t=>t.id===r.semesterId)) &&

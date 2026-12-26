@@ -8,7 +8,7 @@ import {
   UpsertCourseException, PendingCourse, Period, CalendarHint, Semester
 } from '../domain/Contracts'
 import { onlyUntimed, changeSlot, draftSteps, draftRules, draftBlocks, drop, targetId, cardContent, DiffRow } from '../domain/Draft'
-import { guidanceFor, courseHint, weekHint, timeHint, previewTerms, previewCalendar } from '../domain/Pending'
+import { guidanceFor, isTimePoint, needsInfo, courseHint, weekHint, timeHint, previewTerms, previewCalendar } from '../domain/Pending'
 import { ms, hm, periodLabel, teachingWeeks } from '../domain/Time'
 import { dateTime, timeLabel, localInput, parseTime, duration, DAYS, reasonText, windowLabel } from '../domain/Views'
 import {
@@ -76,7 +76,8 @@ export struct Preview {
     if(this.flow.blocked)return '还有需要确认的变更'
     if(this.flow.record.manualPlan)return '已核对 '+n+' 项任务的规划'
     if(this.flow.record.supplement)return n===1?'调整「'+this.flow.items[0].title+'」':'补充 '+n+' 项日程信息'
-    if(this.flow.items.some(v=>v.pendingTime || v.pendingCourses?.length))return '识别到 '+n+' 项，可以先导入'
+    if(this.flow.items.some(needsInfo))return '识别到 '+n+' 项，可以先导入'
+    if(n && this.flow.items.every(isTimePoint))return n===1?'已按指定时间安排':'已按指定时间安排 '+n+' 项'
     if (!this.viewDraft.operations.length) return this.viewDraft.plan?'整体规划预览':'未发现可导入的事项'
     if (n===1 && slots===1 && this.flow.items[0].kind==='FIXED' && draftBlocks(this.viewDraft,this.flow.items[0].id).length)
       return '已按指定时间安排'
@@ -88,7 +89,7 @@ export struct Preview {
     if (this.flow.needsReview) return '点「更新预览」核对最新日程。确认后才会保存到日程。'
     if (d.ambiguities.some(q=>!!q.courseChange))return '可以直接告诉 AI 原课次、调课日期和起止时间。'
     if (this.flow.record.repeatedSource || d.ambiguities.some(q=>q.field==='duplicate'))return '已有相似内容，确认后将单独保存。'
-    const item=this.flow.items.find(i=>!!i.pendingTime || i.pendingCourses?.length)
+    const item=this.flow.items.find(needsInfo)
     if(item) {
       const guide=guidanceFor(this.vm.schedule,item,d)
       return guide.effect+' 可以说“'+guide.example+'”。'
@@ -96,6 +97,7 @@ export struct Preview {
     if (this.flow.record.manualPlan)return planSummary(d.plan)
     if (!d.operations.length && !d.plan) return '可在下方补充一句待办，例如“加一项，明天交表”。'
     if (this.flow.blocked)return '在下方补充时间、地点或其他信息，AI 会更新这份预览。'
+    if (this.flow.items.length && this.flow.items.every(isTimePoint))return '课表只标出时间点，不占用时长。'
     return ''
   }
   @Computed

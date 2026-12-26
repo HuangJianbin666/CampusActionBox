@@ -82,7 +82,7 @@ export function quickSave(state:State,cmd:Action,form:QuickValues,origin:number,
     cmd.type='ADD_FIXED'
     cmd.reason='FIXED_CHANGED'
     cmd.skipReplan=true
-    cmd.description=left!==null?'已在课表标出开始时间':'日程已保存，可在信息待定中补充'
+    cmd.description=left!==null?'已将时间点加入课表':'日程已保存，可在信息待定中补充'
     return
   }
   const a=parseTime(form.start,p.timezone),z=parseTime(form.end,p.timezone)

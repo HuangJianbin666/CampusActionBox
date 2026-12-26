@@ -1,7 +1,7 @@
 import { dependencyText, planningReason } from '../domain/PlanView'
 import { remaining } from '../domain/Availability'
 import { ImportFlow } from '../app/ImportFlow'
-import { courseHint, timeHint, weekHint } from '../domain/Pending'
+import { courseHint, isTimePoint, timeHint, weekHint } from '../domain/Pending'
 import { restoreCancelled } from '../domain/Lifecycle'
 import { periodLabel, teachingWeeks } from '../domain/Time'
 import { Model, Route, action } from '../app/Model'
@@ -231,8 +231,11 @@ export struct Detail {
         if (this.current.pendingTime || this.current.pendingCourses?.length) {
           Column({space:6}) {
             if (this.current.pendingTime) {
-              MenuLine({title:'信息待定',detail:timeHint(this.current.pendingTime),icon:$r('app.media.ic_clock'),
-                press:()=>this.vm.go('edit',this.current.id)})
+              MenuLine({title:isTimePoint(this.current)?'时间点':'信息待定',detail:timeHint(this.current.pendingTime),
+                icon:$r('app.media.ic_clock'),press:()=>{
+                  if(isTimePoint(this.current) && live(this.current.status))this.vm.locateStart(this.current)
+                  else this.vm.go('edit',this.current.id)
+                }})
             }
             ForEach(this.current.pendingCourses ?? [],(r:PendingCourse)=>{
               MenuLine({title:courseHint(r),detail:[weekHint(r),r.teacher,r.location].filter(v=>!!v).join(' · '),

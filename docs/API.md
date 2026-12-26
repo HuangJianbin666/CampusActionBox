@@ -43,7 +43,7 @@ Item 与 Step 的 earliestStartAt 和 executionWindows 表达最早允许开始�
 ## 信息补充和对话
 
 - 用户使用的 `/ai/import/analyze`（含 NDJSON）和 `/ai/draft/refine` 接受不完整的新事项。原始识别接口仍可给出待核对字段。缺少结束时间、学期、节次、截止或估时本身不会阻止保存。无法确认对象的取消和调课保持独立核对。
-- `pendingTime` 分别记录实际已知的日期、开始和结束分钟、持续时间以及未能锚定的相对日期。只有开始时间的标记不创建 Block。提醒提前量不作为时长。明确提供截止、执行窗口或主动选择自动规划后，适用的任务才进入求解。
+- `pendingTime` 保留已知日期、开始和结束分钟、持续时间以及未能锚定的相对日期。`FIXED` 具有 `localDate` 和 `startMinute`（包括 0）且没有未解析的相对日期、结束或时长时，代表完整时间点。原始识别、导入和调整都不要求补结束时间。模型上下文以 `timePoint` 表达这个本地时刻，HTTP 结构沿用原字段。时间点不创建 Block，也不计入待补数。提醒提前量不作为时长。明确提供截止、执行窗口或主动选择自动规划后，适用的任务才进入求解。
 - `pendingCourses` 保存教师、教室、星期、节次、周次、单双周和学期关联。草稿 `calendar` 支持实际第一周周一、本周教学周、总周数、具体节次与给定时长及课间的节次规律。未完成的共享信息保存在 `pendingCalendars`。按课表最大周次暂取的周数通过 `inferredWeekCount` 提示。
 - `Draft.conversation`、`PreferenceRequest.conversation` 和 `PreferenceResult.conversation` 保存不超过 12 轮，模型仅接收最近 8 轮、每轮问题 900 和答复 480 字以内，当前结构化状态优先。只回答问题时 `replyOnly=true`，客户端只接收对话和递增的草稿版本，保留先前的排程编号和撤销记录。
 - `/ai/preferences/parse` 可选传入含偏移量的 `referenceAt`，以当前作息时区计算“一次”规则。缺省使用服务当前时刻。解析结果不会自动覆盖设置。

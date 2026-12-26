@@ -1,4 +1,4 @@
-import { pendingOnDay, timeHint } from './Pending'
+import { isTimePoint, needsInfo, pendingOnDay, startPoints, timeHint } from './Pending'
 import type { Block, Interval, Item, Snapshot, Step, Period } from './Contracts'
 import type { State } from './State'
 import { calendar, dateKey, weekNo, weekday, monday, ms, at, inDay, minuteOf, hm, MINUTE, live, occupied } from './Time'
@@ -114,6 +114,7 @@ export interface TaskRow {
   bucket:number
   missing:number
   next?:Block
+  pointAt?:number
 }
 
 export function tasks(s:Snapshot,now:number,filter=0,q='',related=''):TaskRow[] {
@@ -129,12 +130,14 @@ export function tasks(s:Snapshot,now:number,filter=0,q='',related=''):TaskRow[] 
     if (needle && ![i.title,i.description,i.location ?? '',name,...parts(s,i.id).map(x=>x.title)]
       .join(' ').toLowerCase().includes(needle)) continue
     const next=nextSlot(s,i.id,now)
+    const h=i.pendingTime
+    const pointAt=isTimePoint(i) && h?.localDate && h.startMinute!==null?at(h.localDate,h.startMinute,zone):undefined
     const current=!!next && ms(next.startAt)<=now
     const due=i.deadlineAt ? ms(i.deadlineAt) : Infinity
     const left=due-now,urgent=left<=2*86400000 && live(i.status)
     if (filter===1 && !urgent) continue
     const missing=i.kind==='FIXED'||i.pendingTime?0:Math.max(0,remaining(i)-executionMinutes(s,i.id,now))
-    if (filter===3 && missing<=0 && !i.pendingTime) continue
+    if (filter===3 && missing<=0 && !needsInfo(i)) continue
     const risk=next?.status==='BLOCKED'?'需处理':urgent?left<0?'已逾期':dateKey(due,zone)===today?'今天截止':'即将截止':''
     const time=next ? (dateKey(ms(next.startAt),zone)===today?'今天':md(dateKey(ms(next.startAt),zone)))+' '+
       timeLabel(next,zone):i.pendingTime?timeHint(i.pendingTime):i.deadlineAt ? dateTime(due,zone)+' 截止':live(i.status)&&i.kind!=='FIXED'?'尚未安排':''
@@ -142,11 +145,11 @@ export function tasks(s:Snapshot,now:number,filter=0,q='',related=''):TaskRow[] 
     const free=allDays.reduce((sum,d)=>sum+Math.min(d.budget,minutes(d.windows.map(w=>(
       {start:w.start,end:Math.max(w.start,Math.min(w.end,due))})))),0)
     const score=riskScore(i,now,remaining(i),free)
-    output.push({item:i,subtitle:meta,risk,urgent,score,missing,next,
-      bucket:current?0:left<0?1:urgent?2:score>=75?3:next?4:5})
+    output.push({item:i,subtitle:meta,risk,urgent,score,missing,next,pointAt,
+      bucket:current?0:left<0?1:urgent?2:score>=75?3:next || pointAt!==undefined?4:5})
   }
   return output.sort((a,b)=>a.bucket-b.bucket||b.score-a.score||
-    (a.next?ms(a.next.startAt):Infinity)-(b.next?ms(b.next.startAt):Infinity)||a.item.id.localeCompare(b.item.id))
+    (a.next?ms(a.next.startAt):a.pointAt ?? Infinity)-(b.next?ms(b.next.startAt):b.pointAt ?? Infinity)||a.item.id.localeCompare(b.item.id))
 }
 
 // The list and its departure animation must use the very same filter and partition.
@@ -158,7 +161,7 @@ export function taskList(state:State,now:number,filter:number,search:string,cour
   if(filter!==0)return rows
   const attention:TaskRow[]=[],others:TaskRow[]=[]
   for(const r of rows) {
-    r.attention=!!(r.urgent || r.risk || r.missing>0 || r.item.pendingTime || state.missed[r.item.id]>=2)
+    r.attention=!!(r.urgent || r.risk || r.missing>0 || needsInfo(r.item) || state.missed[r.item.id]>=2)
     if(r.attention)attention.push(r)
     else others.push(r)
   }
@@ -213,12 +216,27 @@ export function timelineNotes(s:Snapshot,blocks:Block[],start:number,end:number)
   return result
 }
 
+// Presentation only. A single clock can be ordered alongside intervals without
+// acquiring an end time, consuming capacity or being sent to the solver.
+export interface DayEntry {
+  id:string
+  itemId:string
+  start:number
+  title:string
+  time:string
+  place:string
+  revision:number
+  completed:boolean
+  block?:Block
+}
+
 export interface DayView {
   untimed:Item[]
   day:string
   heading:string
   blocks:Block[]
-  upcoming?:Block
+  timeline:DayEntry[]
+  upcoming?:DayEntry
   countdown:string
   done:number
   pending:number
@@ -229,15 +247,24 @@ export interface DayView {
 export function dayView(state:State,now:number,selected:string):DayView {
   const s=state.schedule,zone=s.preferences.timezone,day=selected||dateKey(now,zone)
   const a=at(day,0,zone),z=at(day,1440,zone)
-  const blocks=calendar(s,a,z,day<dateKey(now,zone))
-  const upcoming=blocks.find(b=>ms(b.endAt)>now && b.status!=='BLOCKED')
-  const due=upcoming ? Math.ceil((ms(upcoming.startAt)-now)/MINUTE) : 0
+  const history=day<dateKey(now,zone)
+  const blocks=calendar(s,a,z,history)
+  const timeline:DayEntry[]=blocks.map(b=>({id:b.id,itemId:b.itemId,start:ms(b.startAt),title:title(s,b),
+    time:timeLabel(b,zone),place:locationOf(s,b),revision:b.revision,completed:b.status==='COMPLETED',block:b}))
+  for(const p of startPoints(s,day,history)) {
+    timeline.push({id:'point:'+p.itemId,itemId:p.itemId,start:at(day,p.minute,zone),title:p.title,
+      time:hm(p.minute),place:p.place,revision:p.revision,completed:p.completed})
+  }
+  timeline.sort((x,y)=>x.start-y.start)
+  const upcoming=timeline.find(t=>!t.completed && (t.block?ms(t.block.endAt)>now && t.block.status!=='BLOCKED':
+    t.start>=Math.floor(now/MINUTE)*MINUTE))
+  const due=upcoming ? Math.ceil((upcoming.start-now)/MINUTE) : 0
   const done=state.completions.filter(e=>!e.stepId && !e.revokedAt && e.completedAt>=a && e.completedAt<z).length
   const need=tasks(s,now).filter(r=>r.urgent||r.missing>0||r.risk==='需处理')
   const untimed=pendingOnDay(s,day)
-  return {day,untimed,heading:[dayTitle(day),teachingWeek(s,day)].filter(Boolean).join('  ·  '),blocks,upcoming,
-    countdown:upcoming?(due<=0?'进行中':duration(due)+'后开始'):'',done,
-    pending:new Set(blocks.filter(b=>b.source!=='COURSE' && b.status!=='COMPLETED').map(b=>b.itemId)
+  return {day,untimed,heading:[dayTitle(day),teachingWeek(s,day)].filter(Boolean).join('  ·  '),blocks,timeline,upcoming,
+    countdown:upcoming?(due<=0?(upcoming.block?'进行中':'现在'):duration(due)+(upcoming.block?'后开始':'后')):'',done,
+    pending:new Set(timeline.filter(t=>t.block?.source!=='COURSE' && !t.completed).map(t=>t.itemId)
       .concat(untimed.filter(i=>i.kind!=='COURSE').map(i=>i.id))).size,
     available:availableMinutes(s,Math.max(a,now),z),need:day===dateKey(now,zone)?need:[],
     notes:timelineNotes(s,blocks,Math.max(a,now),z)}

@@ -253,7 +253,7 @@ def test_generated(durations, gap, cap, chain, offset):
                 pred = data["report", str(int(k) - 1)]
                 assert max(z for _, z in pred) <= a
                 assert sum(z - y for y, z in pred) == durations[int(k) - 1]
-        assert all(l[1] + gap <= r[0] for l, r in zip(occupied, occupied[1:]))
+        assert all(left[1] + gap <= right[0] for left, right in zip(occupied, occupied[1:]))
         assert sum(b - a for a, b, _ in occupied) + sum(
             r.remainingMinutes for r in result.unscheduled
         ) == sum(durations)

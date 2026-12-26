@@ -1,6 +1,7 @@
 import { calendar, live, ms, MINUTE, DAY, dateKey, at, hm } from './Time'
 import type { Occurrence } from './Time'
 import type { State, Reminder } from './State'
+import { isTimePoint } from './Pending'
 
 // A trigger in the past never becomes a new system notification. Its in-app history
 // can still be read. Keep superseded system handles until the provider confirms cancellation.
@@ -55,11 +56,11 @@ export function reconcileDesired(state: State, now: number): void {
     if (i.reminderMinutes === -1) continue
     if (i.pendingTime) {
       const h=i.pendingTime
-      // A known start is sufficient for an explicitly requested start reminder.
-      if(h.localDate && h.startMinute!==null && i.reminderMinutes!=null) {
+      const lead=i.reminderMinutes ?? (isTimePoint(i)?o.fixedLead:-1)
+      if(h.localDate && h.startMinute!==null && lead>=0) {
         const start=at(h.localDate,h.startMinute,s.preferences.timezone)
-        put('point:'+i.id,i.id,null,null,'START',start-i.reminderMinutes*MINUTE,
-          i.title,hm(h.startMinute)+' 开始'+(i.location?' · '+i.location:''))
+        put('point:'+i.id,i.id,null,null,'START',start-lead*MINUTE,
+          i.title,hm(h.startMinute)+(i.location?' · '+i.location:''))
       }
       continue
     }
