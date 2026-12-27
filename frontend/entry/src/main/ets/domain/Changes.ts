@@ -2,6 +2,7 @@ import type { Action, State, Change, Options } from './State'
 import { copy } from './State'
 import type { Block, CalendarHint, CourseException, CourseRule, Dependency, Item, Preferences, Semester, Step, Unscheduled } from './Contracts'
 import { requireRule } from './Rules'
+import { needsInfo } from './Pending'
 import { endSlots, reopen } from './Lifecycle'
 import { iso, ms, occupied } from './Time'
 
@@ -132,7 +133,7 @@ export function delta(a: State,b: State,action:Action):Delta {
     repeatedSource:!!record?.repeatedSource,
     similar:draft?.ambiguities.filter(v=>v.field==='duplicate').length ?? 0,
     deferred:!!draft?.planDeferred,
-    missingInfo:items.filter(i=>!!i.pendingTime || !!i.pendingCourses?.length).length,
+    missingInfo:items.filter(needsInfo).length,
     unscheduled:action.plan?.unscheduled ?? [],
     explanation:action.plan?.explanation ?? '',
     warnings:Array.from(new Set([...(draft?.notices ?? []),...(action.plan?.warnings ?? [])])).slice(0,8)

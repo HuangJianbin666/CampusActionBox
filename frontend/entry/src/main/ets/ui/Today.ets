@@ -1,9 +1,9 @@
 import { includeDeparting } from '../domain/Transitions'
 import { Model } from '../app/Model'
 import { pendingItems, incompleteSummary, timeHint } from '../domain/Pending'
-import { Block, Item } from '../domain/Contracts'
-import { hm, ms, minuteOf, at } from '../domain/Time'
-import { title, timeLabel, duration, locationOf, TaskRow, TimelineNote } from '../domain/Views'
+import { Item } from '../domain/Contracts'
+import { hm, minuteOf, at } from '../domain/Time'
+import { DayEntry, duration, TaskRow, TimelineNote } from '../domain/Views'
 import {
   FILL, RootHeading, BG, CARD, SUB, TEXT, INK, BLUE, TINT, DANGER, Glyph, IconButton, SectionTitle,
   Empty, CircleAction, Metric, MenuLine
@@ -20,9 +20,9 @@ export struct Today {
   @Local pressed:boolean=false
 
   @Computed
-  get timeline():Block[] {
-    return includeDeparting(this.vm.day.blocks,this.vm.leaving.filter(x=>x.date===this.vm.day.day).flatMap(x=>x.blocks),
-      (b:Block)=>b.id)
+  get timeline():DayEntry[] {
+    return includeDeparting(this.vm.day.timeline,this.vm.leaving.filter(x=>x.date===this.vm.day.day).flatMap(x=>x.timeline),
+      (b:DayEntry)=>b.id)
   }
 
   @Builder
@@ -49,7 +49,7 @@ export struct Today {
   }
 
   @Builder
-  hero(b:Block|undefined) {
+  hero(b:DayEntry|undefined) {
     Stack({alignContent:Alignment.TopEnd}) {
       Image($r('app.media.campus')).width('40%').height(96).objectFit(ImageFit.Contain)
         .opacity($r('app.float.campus_alpha')).margin({right:-3,top:6}).accessibilityLevel('no').hitTestBehavior(HitTestMode.None)
@@ -57,19 +57,19 @@ export struct Today {
       Column({space:10}) {
         Row({space:7}) {
           Glyph({icon:$r('app.media.ic_layers'),tint:INK,px:20})
-          Text(b && ms(b.startAt)<=this.vm.now?'正在进行':'接下来').fontSize(17).fontColor(TEXT).fontWeight(FontWeight.Bold)
+          Text(b && b.start<=this.vm.now?(b.block?'正在进行':'现在'):'接下来').fontSize(17).fontColor(TEXT).fontWeight(FontWeight.Bold)
         }
         if (b) {
-          Text(title(this.vm.schedule,b)).fontSize(23).minFontSize(17).maxFontSize(23).fontColor(TEXT)
+          Text(b.title).fontSize(23).minFontSize(17).maxFontSize(23).fontColor(TEXT)
             .fontWeight(FontWeight.Bold).width('60%').maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
           Row({space:5}) {
             Glyph({icon:$r('app.media.ic_clock'),px:15,tint:SUB})
-            Text(timeLabel(b,this.vm.zone)).fontSize(14).fontColor(SUB)
+            Text(b.time).fontSize(14).fontColor(SUB)
           }
           Row({space:5}) {
-            if (locationOf(this.vm.schedule,b)) {
+            if (b.place) {
               Glyph({icon:$r('app.media.ic_pin'),px:15,tint:SUB})
-              Text(locationOf(this.vm.schedule,b)).fontSize(14).fontColor(SUB).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
+              Text(b.place).fontSize(14).fontColor(SUB).maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis})
                 .layoutWeight(1)
             } else {
               Blank()
@@ -77,7 +77,7 @@ export struct Today {
             Text(this.vm.day.countdown).fontSize(15).fontColor(INK).fontWeight(FontWeight.Bold)
           }.width('100%')
         } else {
-          Text(this.vm.day.blocks.length?'日程已结束':this.vm.day.untimed.length?'还有待定日程':'暂无已定时段').width('60%').maxLines(2).fontSize(22).fontColor(TEXT).fontWeight(FontWeight.Bold).margin({top:9})
+          Text(this.vm.day.timeline.length?'日程已结束':this.vm.day.untimed.length?'还有待定日程':'暂无已定时段').width('60%').maxLines(2).fontSize(22).fontColor(TEXT).fontWeight(FontWeight.Bold).margin({top:9})
           Text(this.vm.day.available>0?'还可安排 '+duration(this.vm.day.available):'当前没有可用的学习时段')
             .fontSize(14).fontColor(SUB).margin({top:4})
         }
@@ -88,7 +88,7 @@ export struct Today {
     .animation({duration:this.vm.motion(this.pressed?100:220),curve:Curve.EaseOut})
     .onTouch((e:TouchEvent)=>{this.pressed=e.type===TouchType.Down})
     .onClick(()=>{
-      if (b) this.vm.go('detail',b.itemId,b.id)
+      if (b) this.vm.go('detail',b.itemId,b.block?.id ?? '')
       else {this.vm.focusDay=this.vm.day.day;this.vm.select(2)}
     })
   }
@@ -138,12 +138,12 @@ export struct Today {
             this.hero(this.vm.day.upcoming)
           },(id:string)=>id+'-'+this.vm.day.upcoming?.revision+'-'+this.vm.schedule.revision)
           Row() {
-            Metric({animate:!!this.vm.motion(1),value:String(this.vm.day.blocks.length+this.vm.day.untimed.length),caption:this.vm.day.day===this.vm.today?'今日事项':'当天事项',px:19}).layoutWeight(1)
+            Metric({animate:!!this.vm.motion(1),value:String(this.vm.day.timeline.length+this.vm.day.untimed.length),caption:this.vm.day.day===this.vm.today?'今日事项':'当天事项',px:19}).layoutWeight(1)
             Metric({animate:!!this.vm.motion(1),value:String(this.vm.day.pending),caption:'待完成',px:19}).layoutWeight(1)
             Metric({animate:!!this.vm.motion(1),value:String(this.vm.day.done),caption:'已完成',px:19}).layoutWeight(1)
             Metric({animate:!!this.vm.motion(1),value:duration(this.vm.day.available),caption:'可用时间',px:18}).layoutWeight(1)
           }.width('100%').padding({top:17,bottom:24})
-          SectionTitle({title:this.vm.day.day===this.vm.today?'今天的安排':'当天安排',trailing:'共 '+(this.vm.day.blocks.length+this.vm.day.untimed.length)+' 项',press:()=>{
+          SectionTitle({title:this.vm.day.day===this.vm.today?'今天的安排':'当天安排',trailing:'共 '+(this.vm.day.timeline.length+this.vm.day.untimed.length)+' 项',press:()=>{
             this.vm.focusDay=this.vm.day.day;this.vm.select(2)
           }}).margin({bottom:10})
           if (this.untimed.length && this.vm.day.day===this.vm.today) {
@@ -160,11 +160,11 @@ export struct Today {
             Empty({title:'这一天还没有日程',info:'从下方导入课程或通知，也可以在课表中点选时间直接添加。'})
               .backgroundColor(CARD).borderRadius(18)
           }
-          ForEach(this.timeline,(b:Block)=>{
+          ForEach(this.timeline,(b:DayEntry)=>{
             ForEach(this.vm.day.notes.filter(n=>n.slot===b.id),(n:TimelineNote)=>{this.note(n)},
               (n:TimelineNote)=>n.slot+'-'+n.start+'-'+n.text)
             TimelineRow({vm:this.vm,slot:b})
-          },(b:Block)=>b.id+'-'+b.revision+'-'+title(this.vm.schedule,b)+'-'+locationOf(this.vm.schedule,b))
+          },(b:DayEntry)=>b.id+'-'+b.revision+'-'+b.title+'-'+b.place)
           if (this.vm.day.need.length) {
             SectionTitle({title:'需要关注',trailing:'查看任务',press:()=>this.vm.select(1)}).margin({top:24,bottom:12})
             ForEach(this.vm.day.need.slice(0,4),(r:TaskRow)=>{
@@ -190,28 +190,28 @@ export struct Today {
 @ComponentV2
 struct TimelineRow {
   @Require @Param vm:Model
-  @Require @Param slot:Block
+  @Require @Param slot:DayEntry
   @Local lineHeight:number=76
   build() {
     Row({space:4}) {
-      Text(hm(minuteOf(ms(this.slot.startAt),this.vm.zone))).fontSize(13).fontColor(SUB).width(43).maxLines(1).minFontSize(10).maxFontSize(13).maxFontScale(1.35)
+      Text(hm(minuteOf(this.slot.start,this.vm.zone))).fontSize(13).fontColor(SUB).width(43).maxLines(1).minFontSize(10).maxFontSize(13).maxFontScale(1.35)
       Stack() {
         Column().width(1.2).height(this.lineHeight).backgroundColor(this.slot.id===this.vm.day.upcoming?.id?FILL:$r('app.color.divider'))
         Circle({width:9,height:9}).fill(CARD).stroke(this.slot.id===this.vm.day.upcoming?.id?BLUE:$r('app.color.secondary'))
           .strokeWidth(1.8)
       }.width(13).margin({right:4})
       Row({space:8}) {
-        Glyph({icon:this.slot.source==='COURSE'?$r('app.media.ic_cap'):this.slot.mobility==='IMMUTABLE'?$r('app.media.ic_group'):$r('app.media.ic_note'),
+        Glyph({icon:!this.slot.block?$r('app.media.ic_clock'):this.slot.block.source==='COURSE'?$r('app.media.ic_cap'):this.slot.block?.mobility==='IMMUTABLE'?$r('app.media.ic_group'):$r('app.media.ic_note'),
           tint:this.slot.id===this.vm.day.upcoming?.id?BLUE:SUB,px:19})
         Column({space:5}) {
-          Text(title(this.vm.schedule,this.slot)).fontSize(16).fontColor(TEXT).fontWeight(FontWeight.Bold).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
-          Text([timeLabel(this.slot,this.vm.zone),locationOf(this.vm.schedule,this.slot)].filter((v:string)=>v.length>0).join(' · '))
+          Text(this.slot.title).fontSize(16).fontColor(TEXT).fontWeight(FontWeight.Bold).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
+          Text([this.slot.block?this.slot.time:'时间点',this.slot.place].filter((v:string)=>v.length>0).join(' · '))
             .fontSize(12).fontColor(SUB).maxLines(2).textOverflow({overflow:TextOverflow.Ellipsis})
         }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-        if (this.slot.source!=='COURSE' && this.vm.item(this.slot.itemId)) {
-          CircleAction({vm:this.vm,item:this.vm.item(this.slot.itemId)!,stepId:this.slot.stepId ?? '',done:this.slot.status==='COMPLETED'})
+        if (this.slot.block?.source!=='COURSE' && this.vm.item(this.slot.itemId)) {
+          CircleAction({vm:this.vm,item:this.vm.item(this.slot.itemId)!,stepId:this.slot.block?.stepId ?? '',done:this.slot.completed})
         } else {
-          IconButton({icon:$r('app.media.ic_calendar'),tint:INK,px:19,label:'在课表定位',press:()=>this.vm.locate(this.slot)})
+          IconButton({icon:$r('app.media.ic_calendar'),tint:INK,px:19,label:'在课表定位',press:()=>{if(this.slot.block)this.vm.locate(this.slot.block)}})
         }
       }.layoutWeight(1).constraintSize({minHeight:64}).padding({left:12,top:6,bottom:6})
       .onAreaChange((_:Area,rect:Area)=>{
@@ -219,7 +219,7 @@ struct TimelineRow {
         if(height>12 && Math.abs(height-this.lineHeight)>0.5)this.lineHeight=height
       })
       .borderRadius(16).backgroundColor(this.slot.id===this.vm.day.upcoming?.id?$r('app.color.ice'):CARD)
-      .onClick(()=>this.vm.go('detail',this.slot.itemId,this.slot.id))
+      .onClick(()=>this.vm.go('detail',this.slot.itemId,this.slot.block?.id ?? ''))
     }.width('100%').transition(TransitionEffect.OPACITY.combine(TransitionEffect.translate({y:-9}))
       .animation({duration:this.vm.motion(260),curve:Curve.EaseOut}))
   }

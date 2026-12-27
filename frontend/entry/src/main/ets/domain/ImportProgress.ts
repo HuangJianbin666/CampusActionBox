@@ -8,14 +8,6 @@ export interface ImportStage {
   label: string
 }
 
-export const IMPORT_STAGES: ImportStage[] = [
-  { id: 'RECOGNIZING', label: '正在识别' },
-  { id: 'UNDERSTANDING', label: '正在理解' },
-  { id: 'ORGANIZING', label: '正在整理' },
-  { id: 'PLANNING', label: '正在结合已有日程规划' },
-  { id: 'DONE', label: '预览生成完成' }
-]
-
 const STAGE_MAP: Record<string, string> = {
   SAVING: '保存输入',
   RECOGNIZING: '正在识别',
@@ -27,6 +19,51 @@ const STAGE_MAP: Record<string, string> = {
 
 export function stageLabel(id: ImportStageId): string {
   return STAGE_MAP[id] ?? '处理中'
+}
+
+export function visibleImportStage(stage: ImportStage): ImportStage | null {
+  if (stage.id === 'ORGANIZING' || stage.id === 'DONE') return null
+  return stage
+}
+
+export function formatBusyLabel(label: string, elapsedSeconds: number): string {
+  if (!label) return ''
+  const secs = Math.floor(elapsedSeconds)
+  return secs >= 1 ? label + ' · ' + secs + 's' : label
+}
+
+export class CancelHandle {
+  private aborted: boolean = false
+  private listeners: Array<() => void> = []
+
+  get cancelled(): boolean {
+    return this.aborted
+  }
+
+  onCancel(fn: () => void): () => void {
+    if (this.aborted) {
+      try {
+        fn()
+      } catch (_) {}
+      return () => {}
+    }
+    this.listeners.push(fn)
+    return () => {
+      const i = this.listeners.indexOf(fn)
+      if (i >= 0) this.listeners.splice(i, 1)
+    }
+  }
+
+  cancel(): void {
+    if (this.aborted) return
+    this.aborted = true
+    const pending = this.listeners.splice(0, this.listeners.length)
+    for (const fn of pending) {
+      try {
+        fn()
+      } catch (_) {}
+    }
+  }
 }
 
 export function isImportStageId(value: string): boolean {

@@ -1,5 +1,4 @@
-import type { TaskRow } from './Views'
-import type { Block } from './Contracts'
+import type { DayEntry, TaskRow } from './Views'
 import type { State } from './State'
 import { live } from './Time'
 
@@ -10,11 +9,11 @@ export interface Leaving {
   itemId:string
   stepId:string
   date:string
-  blocks:{position:number;value:Block}[]
+  timeline:{position:number;value:DayEntry}[]
   tasks:{position:number;value:TaskRow}[]
 }
 
-export function departures(previous:State,updated:State,keys:Set<string>,date:string,blocks:Block[],rows:TaskRow[]):Leaving[] {
+export function departures(previous:State,updated:State,keys:Set<string>,date:string,timeline:DayEntry[],rows:TaskRow[]):Leaving[] {
   const existing=new Set(previous.completions.map(e=>e.id))
   const result:Leaving[]=[]
   for(const e of updated.completions) {
@@ -23,9 +22,9 @@ export function departures(previous:State,updated:State,keys:Set<string>,date:st
     const parent=updated.schedule.items.find(i=>i.id===e.itemId)
     if (!parent)continue
     const complete=!live(parent.status)
-    const out:Leaving={id:e.id,itemId:e.itemId,stepId:e.stepId ?? '',date,blocks:[],tasks:[]}
-    blocks.forEach((b,index)=>{
-      if (e.itemId===b.itemId && (complete||e.stepId===b.stepId))out.blocks.push({position:index,value:b})
+    const out:Leaving={id:e.id,itemId:e.itemId,stepId:e.stepId ?? '',date,timeline:[],tasks:[]}
+    timeline.forEach((b,index)=>{
+      if (e.itemId===b.itemId && (complete||e.stepId===b.block?.stepId))out.timeline.push({position:index,value:b})
     })
     const position=rows.findIndex(r=>r.item.id===e.itemId)
     if (complete && position>=0)out.tasks.push({position,value:rows[position]})

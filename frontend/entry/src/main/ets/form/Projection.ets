@@ -14,9 +14,17 @@ export interface CardData {
 export function nextAction(s:State,now:number):CardData {
   const rows=calendar(s.schedule,now,now+30*DAY).filter(b=>b.status==='ACTIVE')
   const first=rows[0]
-  const due=tasks(s.schedule,now).filter(v=>v.item.deadlineAt && ms(v.item.deadlineAt)>=now)
+  const rowsByTask=tasks(s.schedule,now)
+  const due=rowsByTask.filter(v=>v.item.deadlineAt && ms(v.item.deadlineAt)>=now)
     .sort((a,b)=>ms(a.item.deadlineAt!)-ms(b.item.deadlineAt!))[0]?.item
+  const point=rowsByTask.filter(v=>v.pointAt!==undefined && v.pointAt>=now)
+    .sort((a,b)=>a.pointAt!-b.pointAt!)[0]
   const zone=s.schedule.preferences.timezone
+  if(point && point.pointAt!==undefined && (!first || point.pointAt<ms(first.startAt)) &&
+    (!due?.deadlineAt || point.pointAt<=ms(due.deadlineAt))) {
+    return {heading:'接下来',actionTitle:point.item.title,timeLabel:dateTime(point.pointAt,zone),
+      room:point.item.location ?? '',itemId:point.item.id}
+  }
   if (due && due.deadlineAt && (!first || ms(due.deadlineAt)<ms(first.startAt))) {
     return {heading:'即将截止',actionTitle:due.title,timeLabel:dateTime(ms(due.deadlineAt),zone),room:due.location ?? '',itemId:due.id}
   }
@@ -24,8 +32,9 @@ export function nextAction(s:State,now:number):CardData {
     return {heading:ms(first.startAt)<=now?'进行中':'接下来',actionTitle:title(s.schedule,first),
       timeLabel:dateTime(ms(first.startAt),zone),room:locationOf(s.schedule,first),itemId:first.itemId}
   }
-  const item=tasks(s.schedule,now)[0]?.item
-  return {heading:'校园行动箱',actionTitle:item?.title ?? '暂无安排',timeLabel:item?'待安排':'查看今日',
+  const row=rowsByTask[0],item=row?.item
+  return {heading:'校园行动箱',actionTitle:item?.title ?? '暂无安排',
+    timeLabel:row?.pointAt!==undefined?dateTime(row.pointAt,zone):item?'待安排':'查看今日',
     room:'',itemId:item?.id ?? ''}
 }
 

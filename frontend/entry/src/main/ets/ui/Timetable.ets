@@ -314,7 +314,7 @@ export struct Timetable {
             Row() {
               Column({space:6}) {
                 Text(p.title).fontSize(17).fontWeight(FontWeight.Medium).fontColor(TEXT)
-                Text(hm(p.minute)+' 开始 · 结束待定').fontSize(14).fontColor(SUB)
+                Text(hm(p.minute)+(p.place?' · '+p.place:'')).fontSize(14).fontColor(SUB)
               }.alignItems(HorizontalAlign.Start).layoutWeight(1)
               Glyph({icon:$r('app.media.ic_next'),tint:INK,px:16})
             }.padding(16).width('100%').backgroundColor(TINT).borderRadius(16).onClick(()=>{
@@ -468,13 +468,13 @@ export struct Timetable {
         .minFontSize(this.vm.single?11:9).maxFontSize(this.vm.single?13:11).maxFontScale(this.vm.single?1.3:1.12)
         .maxLines(this.vm.single?1:2).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
       if(this.vm.single) {
-        Text(hm(group.minute)+' 开始 · 结束待定').fontSize(11).maxFontScale(1.3).fontColor(SUB)
+        Text(hm(group.minute)).fontSize(12).maxFontScale(1.3).fontColor(INK)
       }
     }.width(this.col-3).height(28).clip(true).padding({left:this.vm.single?7:2,right:this.vm.single?7:2}).backgroundColor(CARD)
       .border({width:group.points.some(p=>'point:'+p.itemId===this.vm.focusId)?2:1,color:INK}).borderRadius(8)
       .position({x:AXIS+1+group.dayIndex*this.col,y:Math.max(0,Math.min(this.dayHeight-28,this.yOf(group.minute)-14))})
       .translate({x:this.pageX}).zIndex(4).responseRegion({x:0,y:-10,width:'100%',height:48})
-      .accessibilityGroup(true).accessibilityText(hm(group.minute)+' 开始，'+group.points.map((p:StartPoint)=>p.title).join('、'))
+      .accessibilityGroup(true).accessibilityText(group.points.map((p:StartPoint)=>hm(p.minute)+' '+p.title).join('、'))
       .onClick(()=>{
         if(this.moved || this.paging || this.dragging || this.panAccepted)return
         if(group.points.length===1)this.vm.go('detail',group.points[0].itemId)

@@ -7,7 +7,8 @@ A native HarmonyOS (ArkTS/ArkUI) AI schedule organizer and task planner built fo
 ## Highlights
 
 - **Multimodal AI Import & Draft Preview**: Paste announcements or import up to 5 screenshots (including course timetables and historical notices with explicit publication dates). Review and refine proposals over multi-turn dialogue (e.g., splitting/merging steps, adjusting durations, overriding daily cutoffs on explicit command) before anything is committed.
-- **Untimed Inbox ("信息待定")**: Save raw notes, images, or partial notices without forcing fake times. Batch-select items to complete with AI, ignore/restore prompts, or delete atomically.
+- **Time points** — A fixed event such as “Submit homework tomorrow at 10” appears in Today and Timetable without an end time. It follows your reminder settings and reserves no time until you give a duration.
+- **Untimed Inbox ("信息待定")** — Save raw notes, images, or partial notices without forcing fake times. Batch-select items to complete with AI, ignore or restore prompts, or delete them together.
 - **Deterministic CP-SAT + Offline Planning**: Lexicographic OR-Tools CP-SAT solver on the backend paired with a symmetric on-device planner and validator in TypeScript. Respects courses, fixed events, protected windows, daily caps, step DAG dependencies, in-place extension, and zero-gap block coalescing.
 - **Interactive Timetable & Full Undo**: Tap blank slots to quick-add, long-press to drag or resize blocks, resolve overlapping groups, mark completions with custom actual minutes, and undo mutations atomically.
 - **Privacy-First Architecture**: Local encrypted RDB is the single source of truth. The FastAPI backend is stateless; automatic background replanning strips titles, descriptions, locations, and teachers before requesting optional LLM ordering guidance.

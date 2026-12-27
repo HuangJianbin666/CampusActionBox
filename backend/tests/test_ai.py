@@ -76,7 +76,10 @@ def test_historical_date_and_missing_end(plan):
     d = create_draft(Findings(items=[fixed()]), s, None, True)
     assert d.ambiguities and len(d.operations) == 1
     d = create_draft(Findings(items=[fixed(evidence="明天十点到礼堂开会")]), s, None, False)
-    assert d.ambiguities[-1].field == "endAt" and d.ambiguities[-1].proposedValue.startswith("2026-12-01")
+    assert not any(q.field == "endAt" for q in d.ambiguities)
+    point = d.operations[0].value.pendingTime
+    assert point.localDate.isoformat() == "2026-12-01" and point.startMinute == 600
+    assert point.endMinute is None and point.minutes is None
     assert relative_day("下周一", reference.date()).isoformat() == "2026-10-19"
     assert relative_day("三天后", reference.date()).isoformat() == "2026-10-15"
 
@@ -287,7 +290,9 @@ def test_hyphenated_date_or_room_is_not_a_duration(plan):
     s = snap(plan)
     for evidence in ("2026-11-30 上午10点礼堂分享会", "10:00 在 B-310 开会", "明早10点开会，结束后离场"):
         d = create_draft(Findings(items=[fixed(evidence=evidence)]), s, None, False)
-        assert any(a.field == "endAt" and a.blocking for a in d.ambiguities)
+        assert not any(a.field == "endAt" and a.blocking for a in d.ambiguities)
+        hint = d.operations[0].value.pendingTime
+        assert hint.startMinute == 600 and hint.minutes is None and hint.endMinute is None
         assert not any(o.op == "UPSERT_BLOCK" for o in d.operations)
     for evidence in ("上午10-11点礼堂分享会", "上午10点在礼堂分享，持续一小时", "上午10:00–11:00分享"):
         d = create_draft(Findings(items=[fixed(evidence=evidence)]), s, None, False)

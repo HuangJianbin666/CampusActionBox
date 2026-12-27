@@ -31,7 +31,7 @@ export struct Quick {
   @Computed
   get lengthLabel():string {
     if(!this.form.slot && !this.form.assign && !this.form.end.trim())
-      return this.form.start.trim()?'只标记开始，不占用时长':'时间待定'
+      return this.form.start.trim()?'作为时间点加入课表':'时间待定'
     try {
       const length=(parseTime(this.form.end,this.vm.zone)-parseTime(this.form.start,this.vm.zone))/MINUTE
       return length>0?duration(length):'请核对时间'

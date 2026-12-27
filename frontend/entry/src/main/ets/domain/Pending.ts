@@ -1,14 +1,24 @@
 import type { CalendarHint, CourseRule, Draft, Interval, Item, PendingCourse, PendingTime, Semester,
-  Snapshot, UpsertCourseRule, UpsertItem, DraftOperation } from './Contracts'
+  Snapshot, UpsertCourseRule, UpsertItem, UpsertStep, DraftOperation } from './Contracts'
 import type { State } from './State'
-import { copy, newItem } from './State'
-import { at, dateKey, hm, inDay, iso, live, minuteOf, ms, periodLabel, teachingWeeks, weekday } from './Time'
+import { copy, newBlock, newItem } from './State'
+import { at, dateKey, hm, inDay, iso, live, MINUTE, minuteOf, ms, periodLabel, teachingWeeks, weekday } from './Time'
 import { requireRule } from './Rules'
 
-// Pending sessions retain their IDs when bound, including after restart and backup.
+// pendingTime stores times without a Block, including fully specified instants in old backups.
+export function isTimePoint(i:Item):boolean {
+  const h=i.pendingTime
+  return i.kind==='FIXED' && !!h?.localDate && !h.relativeDay && h.startMinute!==null &&
+    h.endMinute===null && h.minutes===null
+}
+
+export function needsInfo(i:Item):boolean {
+  return !!i.pendingCourses?.length || (!!i.pendingTime && !isTimePoint(i))
+}
+
 export function pendingItems(s:Snapshot,hidden:string[]=[]):Item[] {
   const ignored=new Set(hidden)
-  return s.items.filter(i=>!ignored.has(i.id) && live(i.status) && (!!i.pendingCourses?.length || !!i.pendingTime))
+  return s.items.filter(i=>!ignored.has(i.id) && live(i.status) && needsInfo(i))
 }
 
 export function toSemester(h?:CalendarHint):Semester|undefined {
@@ -193,7 +203,7 @@ export function timeHint(h:PendingTime):string {
   if(h.startMinute===null && h.endMinute!==null)return day+'  '+hm(h.endMinute)+' 结束，开始待定'
   const start=h.startMinute===null?'时间待定':hm(h.startMinute)
   const end=h.endMinute!==null?'–'+hm(h.endMinute):h.minutes?' · '+h.minutes+' 分钟':''
-  return day+'  '+start+end+(h.startMinute!==null && !end?' 开始，结束待定':'')
+  return day+'  '+start+end
 }
 
 export function pendingOnDay(s:Snapshot,day:string):Item[] {
@@ -326,11 +336,26 @@ function relativeDayInText(raw:string,today:string):string|null {
   return null
 }
 
+function chineseNumber(text:string):number {
+  if(/^\d+$/.test(text))return Number(text)
+  const digits='零一二三四五六七八九'
+  const t=text.replace('两','二').replace('〇','零')
+  const ten=t.indexOf('十')
+  if(ten<0)return digits.indexOf(t.slice(-1))
+  return (ten?digits.indexOf(t[0]):1)*10+(ten+1<t.length?digits.indexOf(t[ten+1]):0)
+}
+
+const CLOCK_NUMBER='(?:\\d{1,2}|[一二三四五]?十[一二三四五六七八九]?|[零〇]?[一二三四五六七八九两零])'
+const CLOCK_PATTERN='(?:(上午|早上|早晨|中午|下午|晚上|傍晚|今晚|明晚|凌晨)\\s*)?(?<![\\d周期])('+
+  CLOCK_NUMBER+')\\s*(?:[:：](\\d{2})(?!\\d)|(?:点钟?|时(?!间))(半|一刻|三刻|'+CLOCK_NUMBER+'分?)?)'
+
 function clockMinuteOf(period:string,hourText:string,colonMin:string,dianMin:string):number|null {
-  let hour=Number(hourText)
-  const mins=colonMin?Number(colonMin):dianMin==='半'?30:dianMin?Number(dianMin.replace(/\D/g,'')):0
+  let hour=chineseNumber(hourText)
+  const mins=colonMin?Number(colonMin):dianMin==='半'?30:dianMin==='一刻'?15:dianMin==='三刻'?45:
+    dianMin?chineseNumber(dianMin.replace('分','')):0
   if (hour<0 || hour>24 || mins<0 || mins>59) return null
-  if (['下午','晚上','傍晚'].includes(period) && hour>=1 && hour<=11) hour+=12
+  if (['下午','晚上','傍晚','今晚','明晚'].includes(period) && hour>=1 && hour<=11) hour+=12
+  else if(period==='凌晨' && hour===12)hour=0
   else if (period==='中午' && hour>=1 && hour<=5) hour+=12
   const total=hour*60+mins
   return total>=0 && total<=1440?total:null
@@ -349,14 +374,14 @@ export function inferTextTiming(text:string,now:number,zone:string):TextTiming|n
   const day=explicit.length===1?explicit[0]:!explicit.length?relativeDayInText(raw,today):null
   if (!day) return null
   let startMin:number|null=null,endMin:number|null=null
-  const range=raw.match(/(上午|早上|早晨|中午|下午|晚上|傍晚)?\s*(\d{1,2})(?:[:：](\d{2})|点(半|\d{1,2}分?)?)\s*[-~—–～至到]\s*(上午|早上|早晨|中午|下午|晚上|傍晚)?\s*(\d{1,2})(?:[:：](\d{2})|点(半|\d{1,2}分?)?)/)
+  const range=raw.match(new RegExp(CLOCK_PATTERN+'\\s*[-~—–～至到]\\s*'+CLOCK_PATTERN))
   if (range) {
     const p1=range[1] ?? '',p2=range[5] ?? p1
     startMin=clockMinuteOf(p1,range[2],range[3] ?? '',range[4] ?? '')
     endMin=clockMinuteOf(p2,range[6],range[7] ?? '',range[8] ?? '')
     if (startMin!==null && endMin!==null && endMin<=startMin && !range[5] && endMin+720<=1440) endMin+=720
   } else {
-    const single=/(上午|早上|早晨|中午|下午|晚上|傍晚)?\s*(\d{1,2})(?:[:：](\d{2})|点(半|\d{1,2}分?)?)/g
+    const single=new RegExp(CLOCK_PATTERN,'g')
     const found:number[]=[]
     let m:RegExpExecArray|null
     while ((m=single.exec(raw))!==null) {
@@ -367,11 +392,40 @@ export function inferTextTiming(text:string,now:number,zone:string):TextTiming|n
   }
   return {
     hint:{localDate:day,startMinute:startMin===1440?0:startMin,endMinute:endMin===1440?null:endMin,minutes:null,relativeDay:null},
-    deadline:/截止|之前|前交|前提交|前完成|以前|ddl/i.test(raw)
+    deadline:/截止|截至|最迟|最晚|不晚于|之前|以前|前\s*(?:交|提交|完成)|ddl/i.test(raw)
   }
 }
 
+// If recognition is unavailable, never turn a single explicit handoff into a day of free slots.
+export function preserveRawPoint(d:Draft,i:Item,zone:string,reference:number,now:number,id:string):boolean {
+  if(!reference || !needsTextParse(i) || i.kind!=='FLEXIBLE' ||
+    d.operations.some(o=>o.op==='UPSERT_STEP' && (o as UpsertStep).value.itemId===i.id))return false
+  const raw=sourceTextOf(i)
+  if(!/提交|上交|交.{0,12}(?:作业|报告|表|材料)|取件|取快递|还书|签到|打卡|抢课|抢票|报到|打电话|准时/.test(raw) ||
+    /最早|不早于|找空档|随时|完成|写完|做完|分步|拆解|准备|[；;\n]/.test(raw))return false
+  const timing=inferTextTiming(raw,reference,zone)
+  if(!timing || timing.deadline || timing.hint.endMinute!==null)return false
+  const hint=timing.hint
+  if(!hint.localDate || hint.startMinute===null)return false
+  const match=new RegExp(CLOCK_PATTERN).exec(raw)
+  if(!match || /^(整)?(前|后|之前|之后|以前|以后|起|左右|提醒|结束)/.test(raw.slice(match.index+match[0].length).trim()))return false
+  const clean=raw.replace(match[0],'').replace(/(?:提前|开始前)\s*[\d一二三四五六七八九十两]+\s*分钟|[\d一二三四五六七八九十两]+\s*分钟\s*(?:前|后)?(?:提醒|通知)/g,'')
+  const length=clean.match(new RegExp('('+CLOCK_NUMBER+'|\\d{3,4})\\s*分钟'))
+  const minutes=length?chineseNumber(length[1]):0
+  const start=at(hint.localDate,hint.startMinute,zone)
+  const end=start+minutes*MINUTE
+  i.kind='FIXED'
+  i.estimatedMinutes=i.remainingMinutes=null
+  i.pendingTime=hint
+  if(minutes>0 && minutes<=1440 && end>now) {
+    i.pendingTime=null
+    d.operations.push({op:'UPSERT_BLOCK',value:newBlock(id,i,start,end),expectedRevision:null})
+  }
+  return true
+}
+
 export function activatePending(i:Item,zone:string,now?:number):void {
+  if(i.kind==='FIXED' || i.kind==='COURSE')return
   let h=i.pendingTime
   if (!h) return
   let isDeadline=false
@@ -423,6 +477,8 @@ export interface StartPoint {
   minute:number
   title:string
   place:string
+  revision:number
+  completed:boolean
 }
 
 export interface PointGroup {
@@ -436,9 +492,10 @@ export function startPoints(s:Snapshot,day:string,history=false):StartPoint[] {
   const rows:StartPoint[]=[]
   for (const i of s.items) {
     const h=i.pendingTime
-    if (!h || h.localDate!==day || h.startMinute===null || h.endMinute!==null ||
+    if (!h || h.localDate!==day || h.startMinute===null || !isTimePoint(i) ||
       !(live(i.status) || history && i.status==='COMPLETED')) continue
-    rows.push({day,minute:h.startMinute,itemId:i.id,title:i.title,place:i.location ?? ''})
+    rows.push({day,minute:h.startMinute,itemId:i.id,title:i.title,place:i.location ?? '',
+      revision:i.revision,completed:i.status==='COMPLETED'})
   }
   return rows.sort((a,b)=>a.minute-b.minute || a.itemId.localeCompare(b.itemId))
 }
@@ -467,7 +524,7 @@ export interface Guidance {
 }
 
 export function guidanceFor(s:Snapshot,i:Item|undefined,d?:Draft):Guidance {
-  if(!i)return {missing:'',effect:'',example:''}
+  if(!i || !needsInfo(i))return {missing:'',effect:'',example:''}
   const h=i.pendingTime
   if (i.kind==='COURSE') {
     const missing=new Set<string>()
@@ -492,13 +549,13 @@ export function guidanceFor(s:Snapshot,i:Item|undefined,d?:Draft):Guidance {
   }
   if(i.kind==='FLEXIBLE' || i.kind==='PROJECT')return {missing:'执行时间或规划意愿',
     effect:'任务已保留。可以只记下来，也可以让 AI 在空档中安排。',example:'预计 40 分钟，帮我找个空档'}
-  if(h && h.localDate && h.startMinute!==null)return {missing:'结束时间',effect:'课表会标出开始时间，暂不占用时长。',
-    example:'持续半小时'}
   if(h?.relativeDay)return {missing:'通知日期',effect:'补上发布时间后，才可以换算相对日期。',example:'这条通知是昨天发的'}
-  if(h && h.startMinute!==null)return {missing:h.endMinute===null?'日期、结束时间':'日期',
-    effect:'确定日期后才能在课表上定位。',example:'活动在明天，持续 45 分钟'}
-  return {missing:h?.localDate?'起止时间':'日期和时间',effect:'暂不占用时段，也不会触发开始提醒。',
-    example:h?.localDate?'下午 3 点开始，4 点结束':'明天下午 3 点开始，在 A302'}
+  if(h && h.startMinute!==null && !h.localDate)return {missing:'日期',
+    effect:'确定日期后就能在课表上定位。',example:'活动在明天'}
+  if(h?.localDate && h.startMinute!==null)return {missing:'有效时段',
+    effect:'请核对这段安排的日期和起止时间。',example:'改到明天下午 3 点到 4 点'}
+  return {missing:h?.localDate?'开始时间':'日期和时间',effect:'暂不占用时段，也不会触发开始提醒。',
+    example:h?.localDate?'下午 3 点开始':'明天下午 3 点开始，在 A302'}
 }
 
 export function incompleteSummary(items:Item[]):string {

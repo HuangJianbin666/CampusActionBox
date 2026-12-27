@@ -1,7 +1,7 @@
 import { Model, uuid, action } from './Model'
 import { snapshot, copy, DraftRecord, State, Action } from '../domain/State'
 import { Draft, PlanRequest, Item, Ambiguity, DraftOperation, UpsertItem, UpsertStep } from '../domain/Contracts'
-import { isManual, onlyUntimed, repeatSource, confirmDraft, changedTargets, previewRequest, draftItems, draftSteps, completeWeekView, DiffRow } from '../domain/Draft'
+import { isManual, onlyUntimed, repeatSource, confirmDraft, changedTargets, previewRequest, draftItems, draftSteps, completeWeekView, draftBlocks, adoptAppointment, DiffRow } from '../domain/Draft'
 import { devicePlan } from '../data/Device'
 import { improve, solveChecked, Solution } from '../domain/Horizon'
 import { validatePlan } from '../domain/Planner'
@@ -9,10 +9,10 @@ import { requireRule } from '../domain/Rules'
 import { capturePreview, needsReviewFor, savedRows, canResumeWithoutPrompt, revisedInput, nonempty, priorPreview, fingerprint, unusedImages } from '../domain/SavedDrafts'
 import { autoSteps } from '../domain/AutoSteps'
 import { workingDraft, participate, workItems, remember, threadKey, planSummary } from '../domain/Dialogue'
-import { activatePending, needsTextParse, pendingItems, sourceTextOf, textDraft, upgradePreview } from '../domain/Pending'
-import { localInput } from '../domain/Views'
+import { activatePending, isTimePoint, needsInfo, needsTextParse, pendingItems, preserveRawPoint, sourceTextOf, textDraft, timeHint, upgradePreview } from '../domain/Pending'
+import { localInput, windowLabel } from '../domain/Views'
 import { calibrate } from '../domain/Calibration'
-import { ImportStage, ImportStageId, stageLabel } from '../domain/ImportProgress'
+import { CancelHandle, ImportStage, ImportStageId, formatBusyLabel, stageLabel, visibleImportStage } from '../domain/ImportProgress'
 
 export function blankRecord(): DraftRecord {
   const now=Date.now()
@@ -26,7 +26,8 @@ export class ImportFlow {
   @Trace record:DraftRecord=blankRecord()
   @Trace busy:string=''
   @Trace stage:ImportStageId|''=''
-  @Trace completedStages:ImportStageId[]=[]
+  @Trace elapsed:number=0
+  @Trace canCancel:boolean=false
   @Trace error:string=''
   @Trace instruction:string=''
   @Trace highlights:string[]=[]
@@ -35,9 +36,14 @@ export class ImportFlow {
   private stored:string=''
   private saving:Promise<void>=Promise.resolve()
   private handle:number=-1
+  private elapsedHandle:number=-1
+  private activeCancel:CancelHandle|null=null
   private generation:number=0
 
   constructor(vm: Model) { this.vm=vm }
+
+  @Computed
+  get busyLabel():string { return formatBusyLabel(this.busy,this.elapsed) }
 
   @Computed
   get draft():Draft|null { return this.record.draft }
@@ -53,22 +59,57 @@ export class ImportFlow {
   load(record?:DraftRecord):void {
     clearTimeout(this.handle)
     this.generation++
+    this.abortActive()
     this.record=record?copy(record):blankRecord()
     this.stored=record?fingerprint(record):''
     this.error=''
     this.instruction=record?.pendingInstruction ?? ''
     this.busy=''
     this.stage=''
-    this.completedStages=[]
     this.changed=false
     this.needsReview=false
     this.highlights=[]
   }
 
-  private setStage(id:ImportStageId,label?:string):void {
-    if (this.stage && this.stage!=='SAVING' && this.stage!==id && !this.completedStages.includes(this.stage)) {
-      this.completedStages=this.completedStages.concat([this.stage])
+  private stopElapsed():void {
+    if (this.elapsedHandle>=0) {
+      clearInterval(this.elapsedHandle)
+      this.elapsedHandle=-1
     }
+    this.elapsed=0
+  }
+
+  private startElapsed(generation:number):void {
+    this.stopElapsed()
+    const startedAt=Date.now()
+    this.elapsedHandle=setInterval(():void=>{
+      if (this.generation!==generation) {
+        this.stopElapsed()
+        return
+      }
+      this.elapsed=Math.max(0,Math.floor((Date.now()-startedAt)/1000))
+    },1000)
+  }
+
+  private abortActive():void {
+    const pending=this.activeCancel
+    this.activeCancel=null
+    this.canCancel=false
+    this.stopElapsed()
+    pending?.cancel()
+  }
+
+  cancelAnalyze():void {
+    if (!this.canCancel) return
+    this.generation++
+    this.abortActive()
+    this.busy=''
+    this.stage=''
+    this.error=''
+    this.vm.notify('已取消识别，输入已保留')
+  }
+
+  private setStage(id:ImportStageId,label?:string):void {
     this.stage=id
     this.busy=label ?? stageLabel(id)
   }
@@ -366,21 +407,26 @@ export class ImportFlow {
   async analyze():Promise<void> {
     if (this.busy || (!this.record.text.trim() && !this.record.images.length)) return
     const generation=this.generation
-    this.completedStages=[]
+    const cancel=new CancelHandle()
+    this.activeCancel=cancel
+    this.canCancel=true
+    this.startElapsed(generation)
     this.stage=''
     this.setStage('SAVING','保存输入')
     this.error=''
     try {
       await this.save()
+      if (generation!==this.generation) return
       const hash=await this.vm.client.hash(this.record)
       if (generation!==this.generation) return
       const req=snapshot(this.vm.data,Date.now())
       const id=uuid()
       this.setStage('RECOGNIZING','正在识别')
       const d=await this.vm.client.analyze(this.record,req,id,(s:ImportStage)=>{
-        if (generation!==this.generation || s.id==='DONE') return
-        this.setStage(s.id,s.label)
-      })
+        if (generation!==this.generation) return
+        const shown=visibleImportStage(s)
+        if (shown) this.setStage(shown.id,shown.label)
+      },cancel)
       if (generation!==this.generation) return
       requireRule(d.baseRevision===req.revision && (!d.plan || d.plan.requestId===id),'识别版本不匹配，请重试')
       // A greeting or unrecognized image is not a task until the user opts in.
@@ -392,14 +438,15 @@ export class ImportFlow {
       }
       const updated=await this.review(d,true)
       if (generation!==this.generation) return
+      this.canCancel=false
       const next=copy(this.record)
       next.hash=hash
       next.repeatedSource=repeatSource(this.vm.data,hash)
       next.keepSourceImage=false
       this.record=next
       await this.accept(d,false)
+      if (generation!==this.generation) return
       this.changed=updated && !calibrated && d.baseRevision!==req.revision
-      this.setStage('DONE','预览生成完成')
       if (this.vm.path.getAllPathName().slice(-1)[0]==='import') this.vm.go('preview')
       else this.vm.notify('导入预览已保存')
     } catch (e) {
@@ -412,11 +459,20 @@ export class ImportFlow {
       }
     } finally {
       if (this.generation===generation) {
+        this.stopElapsed()
+        this.activeCancel=null
+        this.canCancel=false
         this.busy=''
         this.stage=''
-        this.completedStages=[]
       }
     }
+  }
+
+  private appointmentReply(d:Draft,item:Item):string {
+    if(item.kind!=='FIXED')return ''
+    if(item.pendingTime)return (isTimePoint(item)?'已按指定时间安排在 ':'已保留 ')+timeHint(item.pendingTime)+'。'
+    const b=draftBlocks(d,item.id)[0]
+    return b?'已按指定时间安排在 '+windowLabel({startAt:b.startAt,endAt:b.endAt},this.vm.zone)+'。':''
   }
 
   async whole(include:string[]=[],instruction:string='',focus:string=''):Promise<void> {
@@ -447,8 +503,9 @@ export class ImportFlow {
       for(const i of draftItems(d))if(!i.estimatedMinutes)participate(i,this.vm.schedule.preferences,now)
       this.busy='正在规划各步时间'
       await this.propose(d)
+      const exact=items.length===1?this.appointmentReply(d,draftItems(d)[0]):''
       d.conversation=(d.conversation ?? []).concat([{user:focus?'只规划「'+items[0].title+'」':'结合我的日程规划未来的时间',
-        assistant:(n?'已拆出 '+n+' 个步骤。':'')+planSummary(d.plan)+' 已确定的安排、课程和锁定时段保持不变。'}]).slice(-12)
+        assistant:exact || (n?'已拆出 '+n+' 个步骤。':'')+planSummary(d.plan)+' 已确定的安排、课程和锁定时段保持不变。'}]).slice(-12)
       await this.accept(d,false)
       this.vm.go('preview')
       if(instruction.trim()) {
@@ -496,15 +553,20 @@ export class ImportFlow {
       dependencies:copy(d.dependencies.filter(e=>stepIds.has(e.predecessorId) && stepIds.has(e.successorId))),
       dependencyReplaceItemIds:existingSteps.length?[i.id]:[],ambiguities:[],plan:null,summary:d.summary
     }
-    const refNote=this.record.referenceAt && !this.record.supplement?
-      '（通知发布时间：'+localInput(this.record.referenceAt,this.vm.zone)+'）':''
+    const source=this.vm.data.sources.find(x=>x.id===this.vm.data.sourceIds[i.id])
+    const published=source?.referenceAt ?? this.record.referenceAt
+    const created=source?(source.kind==='TEXT'?source.time:0):(!this.record.images.length?this.record.createdAt:0)
+    const refNote=published?'（通知发布时间：'+localInput(published,this.vm.zone)+'）':
+      created?'（原文记录时间：'+localInput(created,this.vm.zone)+'）':''
+    const fallback=():number|null=>preserveRawPoint(d,i,this.vm.zone,published ?? created,Date.now(),uuid())?0:null
     const prompt='结合原文中的日期、时间段、截止时间、地点、预计用时和关联课程等信息补全第 1 项并自动规划'+refNote+'：'+raw
     try {
       const requestId=uuid()
       const refined=await this.vm.client.refine(single,req,prompt,requestId)
-      if (refined.id!==single.id || refined.draftRevision!==single.draftRevision+1 || refined.replyOnly) return null
+      if (refined.id!==single.id || refined.draftRevision!==single.draftRevision+1 || refined.replyOnly) return fallback()
+      if(adoptAppointment(d,itemOp,refined))return 0
       const ri=draftItems(refined).find(v=>v.id===i.id)
-      if (!ri || !['FLEXIBLE','PROJECT'].includes(ri.kind) || ri.pendingTime) return null
+      if (!ri || !['FLEXIBLE','PROJECT'].includes(ri.kind) || ri.pendingTime) return fallback()
       itemOp.value=copy(ri)
       let added=0
       const newStepOps=refined.operations.filter(o=>o.op==='UPSERT_STEP' && (o as UpsertStep).value.itemId===i.id) as UpsertStep[]
@@ -517,7 +579,7 @@ export class ImportFlow {
       }
       return added
     } catch (_) {
-      return null
+      return fallback()
     }
   }
 
@@ -550,7 +612,8 @@ export class ImportFlow {
       d.baseRevision=this.vm.schedule.revision
       this.busy='正在规划各步时间'
       await this.propose(d)
-      const reply=(n?'已将「'+target.title+'」拆为 '+n+' 步。':'按现有工作量安排。')+planSummary(d.plan)
+      const reply=this.appointmentReply(d,target) ||
+        (n?'已将「'+target.title+'」拆为 '+n+' 步。':'按现有工作量安排。')+planSummary(d.plan)
       d.conversation=(d.conversation ?? []).concat([{user:'自动规划「'+target.title+'」',assistant:reply}]).slice(-12)
       await this.accept(d,true)
     } catch(e) {this.error=(e as Error).message}
@@ -672,10 +735,13 @@ export class ImportFlow {
         return
       }
       const record=copy(this.record)
-      const count=draftItems(d).length
-      const pending=draftItems(d).filter(i=>(i.pendingTime || i.pendingCourses?.length) &&
+      const items=draftItems(d)
+      const count=items.length
+      const pending=items.filter(i=>needsInfo(i) &&
         !this.vm.data.options.hiddenPending?.includes(i.id)).length
-      const saved=count?(record.supplement?'已更新 ':'已保存 ')+count+' 项'+
+      const pointsOnly=count>0 && items.every(isTimePoint) && onlyUntimed(d)
+      const saved=pointsOnly?(record.supplement?'已更新 '+count+' 项':'已将 '+count+' 项加入课表'):
+        count?(record.supplement?'已更新 ':'已保存 ')+count+' 项'+
         (pending?'，其中 '+pending+' 项信息待定':''):'已更新日程'
       const a=action(this.vm.data,record.manualPlan?'MANUAL_PLAN':'IMPORT',!record.manualPlan?
         saved+(this.rows.length?'，调整 '+this.rows.length+' 个时段':''):'已应用新的规划',record.id,record.manualPlan?'MANUAL':'INITIAL')
@@ -686,8 +752,8 @@ export class ImportFlow {
       const ok=await this.vm.commit(a,(state:State,cmd:Action)=>confirmDraft(state,cmd,record),false)
       if (!ok) return
       this.vm.path.clear()
-      this.vm.notify(pending?'已保存，'+pending+' 项信息待定，补全后可完整生效。':a.description,
-        a.id,pending?'untimed':a.id)
+      const route=pending?'untimed':pointsOnly && count===1?'point:'+items[0].id:a.id
+      this.vm.notify(pending?'已保存，'+pending+' 项信息待定，补全后可完整生效。':a.description,a.id,route)
       this.load()
       for(const path of unusedImages(this.vm.data,this.vm.drafts,record))await this.vm.client.removeImage(path).catch(()=>{})
     } catch (e) {this.error=(e as Error).message || '预览已过期，请重新核对'}

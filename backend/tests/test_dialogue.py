@@ -210,7 +210,7 @@ def test_followup_chat_context_is_bounded_and_scoped(client, monkeypatch, plan):
         proposed = client.post("/api/v1/ai/preferences/parse", json=msg).json()
         validator("PreferenceResult").validate(proposed)
     assert calls[-2]["history"] == [] and len(calls[-1]["history"]) == 1
-    assert calls[-1]["current"]["breakMinutes"] == 20 and not "报告" in json.dumps(
+    assert calls[-1]["current"]["breakMinutes"] == 20 and "报告" not in json.dumps(
         calls[-1], ensure_ascii=False
     )
 

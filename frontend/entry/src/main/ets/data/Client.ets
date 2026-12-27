@@ -7,7 +7,7 @@ import { Capabilities, ChatTurn, BreakdownRequest, BreakdownResult, Item, Draft,
   PreferenceResult, RefineRequest, Snapshot, TextInput, Error as WireError } from '../domain/Contracts'
 import { retryDelay } from './Retry'
 import { matches } from '../domain/Shapes'
-import { ImportStage, ImportStreamParser } from '../domain/ImportProgress'
+import { CancelHandle, ImportStage, ImportStreamParser } from '../domain/ImportProgress'
 import { DraftRecord, copy } from '../domain/State'
 import { iso } from '../domain/Time'
 
@@ -138,8 +138,22 @@ export class Client {
     return new util.Base64Helper().encodeToStringSync(raw.data)
   }
 
-  private async waitRetry(ms:number,base:string,token:string):Promise<void> {
-    await new Promise<void>((resolve:()=>void)=>{setTimeout(resolve,ms)})
+  private async waitRetry(ms:number,base:string,token:string,cancel?:CancelHandle):Promise<void> {
+    if (cancel?.cancelled) throw Error('已取消识别')
+    await new Promise<void>((resolve:()=>void)=>{
+      let done=false
+      let detach:(()=>void)|undefined
+      const finish=():void=>{
+        if (done) return
+        done=true
+        clearTimeout(timer)
+        detach?.()
+        resolve()
+      }
+      const timer=setTimeout(finish,ms)
+      detach=cancel?.onCancel(finish)
+    })
+    if (cancel?.cancelled) throw Error('已取消识别')
     if(this.base!==base || this.token!==token)throw Error('连接设置已变更，请重新操作')
   }
 
@@ -186,11 +200,22 @@ export class Client {
 
   async capabilities():Promise<Capabilities> {return this.request<Capabilities>('/capabilities')}
 
-  private async streamAnalyze(body:string,form:http.MultiFormData[],onStage?: (stage:ImportStage)=>void,attempt:number=0):Promise<Draft> {
+  private async streamAnalyze(body:string,form:http.MultiFormData[],onStage?: (stage:ImportStage)=>void,cancel?:CancelHandle,attempt:number=0):Promise<Draft> {
+    if (cancel?.cancelled) throw Error('已取消识别')
     if (!this.configured()) throw Error('请在「设置与个人偏好」中连接 AI 服务')
     const base=this.base
     const token=this.token
     const req=http.createHttp()
+    let destroyed=false
+    const cleanup=():void=>{
+      if (destroyed) return
+      destroyed=true
+      req.off('headersReceive')
+      req.off('dataReceive')
+      req.off('dataEnd')
+      try { req.destroy() } catch (_) {}
+    }
+    const detach=cancel?.onCancel(cleanup)
     const options:http.HttpRequestOptions={
       method:http.RequestMethod.POST,
       header:{
@@ -211,6 +236,7 @@ export class Client {
     let rawError=''
     let streamError:Error|undefined
     req.on('headersReceive',(headers:Object)=>{
+      if (cancel?.cancelled) return
       const entries=Object.entries(headers as Record<string,Object>)
       for (const pair of entries) {
         if (pair[0].toLowerCase()==='content-type' && String(pair[1]).toLowerCase().includes('application/x-ndjson')) {
@@ -219,7 +245,7 @@ export class Client {
       }
     })
     req.on('dataReceive',(chunk:ArrayBuffer)=>{
-      if (streamError) return
+      if (streamError || cancel?.cancelled) return
       totalBytes+=chunk.byteLength
       if (totalBytes>4*1024*1024) {
         streamError=Error('服务返回的数据过大，请分批导入')
@@ -239,22 +265,23 @@ export class Client {
     })
     let code=0
     try {
+      if (cancel?.cancelled) throw Error('已取消识别')
       code=await req.requestInStream(this.base+'/ai/import/analyze',options)
     } catch (_) {
+      if (cancel?.cancelled) throw Error('已取消识别')
       throw Error('暂时无法连接计算服务，请检查网络后重试')
     } finally {
-      req.off('headersReceive')
-      req.off('dataReceive')
-      req.off('dataEnd')
-      req.destroy()
+      detach?.()
+      cleanup()
     }
+    if (cancel?.cancelled) throw Error('已取消识别')
     const tail=decoder.decodeToString(new Uint8Array(0),{stream:false})
     if (rawError.length<8192) rawError+=tail.slice(0,8192-rawError.length)
     if (code!==200) {
       const delay=retryDelay(code,attempt,rawError,isNdjson && totalBytes>0)
       if(delay>0) {
-        await this.waitRetry(delay,base,token)
-        return this.streamAnalyze(body,form,onStage,attempt+1)
+        await this.waitRetry(delay,base,token,cancel)
+        return this.streamAnalyze(body,form,onStage,cancel,attempt+1)
       }
       let message='服务返回异常，请重试'
       try {
@@ -272,10 +299,11 @@ export class Client {
     return parser.finish()
   }
 
-  async analyze(d:DraftRecord,s:Snapshot,requestId:string,onStage?:(stage:ImportStage)=>void):Promise<Draft> {
+  async analyze(d:DraftRecord,s:Snapshot,requestId:string,onStage?:(stage:ImportStage)=>void,cancel?:CancelHandle):Promise<Draft> {
+    if (cancel?.cancelled) throw Error('已取消识别')
     if (!d.images.length) {
       const payload:TextInput={requestId:requestId,text:d.text,referenceAt:d.referenceAt?iso(d.referenceAt):null,snapshot:s}
-      return this.streamAnalyze(JSON.stringify(payload),[],onStage)
+      return this.streamAnalyze(JSON.stringify(payload),[],onStage,cancel)
     }
     const form:http.MultiFormData[]=[
       {name:'requestId',contentType:'text/plain',data:requestId},
@@ -284,11 +312,12 @@ export class Client {
     ]
     if (d.referenceAt) form.push({name:'referenceAt',contentType:'text/plain',data:iso(d.referenceAt)})
     for (const path of d.images) {
+      if (cancel?.cancelled) throw Error('已取消识别')
       const data=await readBytes(path,10*1024*1024)
       const type=mimeOf(data)
       form.push({name:'images',contentType:type,remoteFileName:'image-'+form.length+'.'+type.split('/')[1],data:data})
     }
-    return this.streamAnalyze('',form,onStage)
+    return this.streamAnalyze('',form,onStage,cancel)
   }
   async breakdown(i:Item,p:Preferences,requestId:string):Promise<BreakdownResult> {
     const item=copy(i)

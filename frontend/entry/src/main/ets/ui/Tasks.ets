@@ -2,6 +2,7 @@ import { includeDeparting } from '../domain/Transitions'
 import { Model } from '../app/Model'
 import { Item, Step } from '../domain/Contracts'
 import { live, ms } from '../domain/Time'
+import { isTimePoint } from '../domain/Pending'
 import { tasks, taskList, taskSection, TaskRow, parts, progress, duration, dateTime } from '../domain/Views'
 import {
   FILL, RootHeading, GUTTER, BG, CARD, TEXT, SUB, LINE, BLUE, DANGER, Glyph, IconButton, CircleAction,
@@ -149,9 +150,8 @@ export struct Tasks {
         if(row.item.next) {
           IconButton({icon:$r('app.media.ic_calendar'),label:'在课表查看'+row.item.item.title,px:18,
             press:()=>{if(row.item.next)this.vm.locate(row.item.next)}})
-        } else if(live(row.item.item.status) && row.item.item.pendingTime?.localDate &&
-          row.item.item.pendingTime?.startMinute!==null && row.item.item.pendingTime?.endMinute===null) {
-          IconButton({icon:$r('app.media.ic_calendar'),label:'查看开始时间',px:18,
+        } else if(live(row.item.item.status) && isTimePoint(row.item.item)) {
+          IconButton({icon:$r('app.media.ic_calendar'),label:'在课表查看'+row.item.item.title,px:18,
             press:()=>this.vm.locateStart(row.item.item)})
         }
       }.width('100%').padding({top:15,bottom:parts(this.vm.schedule,row.item.item.id).length?0:15,right:16,left:3})

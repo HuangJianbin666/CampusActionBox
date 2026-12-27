@@ -24,17 +24,29 @@ from ..dto import (
     PreferenceResult,
     RefineRequest,
     Draft,
+    PlanRequest,
+    PlanResult,
     Error,
 )
 from ..scheduler.api import compute
+from ..scheduler.problem import Problem
+from ..scheduler.validate import validate_result
 from ..scheduler.timebox import zone, check
 from ..scheduler.ordering import estimate
 from . import prompts, conversation
 from .provider import Provider, prepare_image
 from .shapes import Findings, Parts, Three, PreferencePatch, Refinement
-from .semantics import allocate, breakdown, preferences, preference_answer, scoped_preferences
+from .semantics import (
+    allocate,
+    breakdown,
+    date_clause,
+    preferences,
+    preference_answer,
+    scoped_preferences,
+)
 from .drafts import create_draft, refine, refine_context, initial_request, summarize, set_steps, values
 from .partial import allow_partial
+from .time_evidence import action_clock, day_only_action
 from .academic import course_items, sessions
 
 router = APIRouter(prefix=PREFIX + "/ai")
@@ -115,6 +127,50 @@ async def try_plan(request: Request, d: Draft, payload):
         d.planDeferred = True
 
 
+def _retain_preview(
+    previous: Draft, current: Draft, payload: PlanRequest, message: str
+) -> PlanResult | None:
+    """Revalidate a user-adjusted preview when a follow-up only edits descriptive fields."""
+    old = previous.plan
+    if (
+        not old
+        or old.solverStatus in ("UNKNOWN", "INFEASIBLE")
+        or previous.temporaryPreferences != current.temporaryPreferences
+        or previous.calendar != current.calendar
+        or previous.dependencies != current.dependencies
+        or previous.dependencyReplaceItemIds != current.dependencyReplaceItemIds
+        or len(previous.operations) != len(current.operations)
+        or previous.operations == current.operations
+        or re.search(r"重排|重新(?:规划|安排|排)|自动规划|找.{0,4}空档|换个时间", message)
+    ):
+        return None
+    ignore = {"value": {"title", "description", "location", "teacher", "reminderMinutes"}}
+    for before, after in zip(previous.operations, current.operations):
+        if before != after and before.model_dump(exclude=ignore) != after.model_dump(exclude=ignore):
+            return None
+    proposal = old.model_copy(
+        update={
+            "requestId": payload.requestId,
+            "solverStatus": "FEASIBLE" if old.solverStatus == "OPTIMAL" else old.solverStatus,
+            "explanation": "已按最新日程核对并保留原预览的时段。",
+        }
+    )
+    if old.horizonDays:
+        snapshot = payload.snapshot
+        payload = payload.model_copy(
+            update={
+                "snapshot": snapshot.model_copy(
+                    update={"horizonEnd": snapshot.now + timedelta(days=old.horizonDays)}
+                )
+            }
+        )
+    try:
+        validate_result(Problem(payload), proposal)
+    except Failure:
+        return None
+    return proposal
+
+
 async def propose(
     request: Request,
     s: Snapshot,
@@ -126,9 +182,12 @@ async def propose(
 ):
     payload = initial_request(s, d, rid)
     if payload:
-        await try_plan(request, d, payload)
+        if previous and previous.plan:
+            d.plan = await run_in_threadpool(_retain_preview, previous, d, payload, message)
+        if not d.plan:
+            await try_plan(request, d, payload)
     d.conversation = conversation.append(
-        d.conversation, message, conversation.result_text(d, previous, reply)
+        d.conversation, message, conversation.result_text(d, s, previous, reply)
     )
     return result(d)
 
@@ -141,8 +200,31 @@ def _line(payload: dict) -> bytes:
     return (json.dumps(payload, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
 
 
-async def _understand(provider: Provider, found: Findings) -> None:
+def _keep_whole(text: str) -> bool:
+    return bool(
+        re.search(
+            r"(?:不需要|不用|不要|无需|别|不必|不)(?:再|自动)?(?:拆解|拆分|拆成|拆步骤|分步骤|分解成步骤)",
+            text,
+        )
+    )
+
+
+async def _understand(provider: Provider, found: Findings, source: str) -> None:
     for f in found.items:
+        keep_whole = _keep_whole(source if source and len(found.items) == 1 else f.evidence)
+        if f.intent == "NEW" and f.kind != "COURSE":
+            if keep_whole:
+                f.steps = []
+            # A truncated quote may drop the clock or “前”. Prefer the original single instruction.
+            title = f.title if f.kind == "FLEXIBLE" and not f.steps else ""
+            if len(found.items) == 1 and len(source) <= 1800 and action_clock(source, title):
+                f.evidence = source
+            evidence = date_clause(f.evidence, f.title, f.kind)
+            timing = action_clock(evidence, title)
+            if timing and not timing.deadline:
+                continue
+            if day_only_action(evidence) and not f.steps and not f.autoPlan:
+                continue
         if (
             f.intent == "NEW"
             and f.kind == "FLEXIBLE"
@@ -158,15 +240,19 @@ async def _understand(provider: Provider, found: Findings) -> None:
             f.startAt = f.endAt = f.localDate = None
         if f.intent != "NEW" or f.kind not in ("PROJECT", "FLEXIBLE"):
             continue
-        if not f.steps and (
-            f.kind == "PROJECT"
-            or f.autoPlan
-            or f.deadlineAt
-            or (f.minutes or 0) >= 60
-            or (f.estimate and f.estimate.m >= 60)
-            or re.search(
-                r"报告|设计|论文|开发|复习|备考|预习|实验|制作|作业|调研|项目|课程|策划|方案|答辩准备|演示|汇报",
-                f.title,
+        if (
+            not keep_whole
+            and not f.steps
+            and (
+                f.kind == "PROJECT"
+                or f.autoPlan
+                or f.deadlineAt
+                or (f.minutes or 0) >= 60
+                or (f.estimate and f.estimate.m >= 60)
+                or re.search(
+                    r"报告|设计|论文|开发|复习|备考|预习|实验|制作|作业|调研|项目|课程|策划|方案|答辩准备|演示|汇报",
+                    f.title,
+                )
             )
         ):
             try:
@@ -198,7 +284,7 @@ async def _stream_analyze(
             Findings, prompts.RECOGNIZE, {**context(s, ref, bool(images)), "text": text}, images
         )
         yield _line({"type": "stage", "stage": "UNDERSTANDING", "message": "正在理解"})
-        await _understand(provider, found)
+        await _understand(provider, found, "" if images else text)
         yield _line({"type": "stage", "stage": "ORGANIZING", "message": "正在整理"})
         d = create_draft(found, s, ref, bool(images))
         allow_partial(d, s)
@@ -208,7 +294,7 @@ async def _stream_analyze(
             yield _line({"type": "stage", "stage": "PLANNING", "message": "正在结合已有日程规划"})
             await try_plan(request, d, payload)
         d.conversation = conversation.append(
-            [], text or f"导入 {len(images)} 张图片", conversation.result_text(d)
+            [], text or f"导入 {len(images)} 张图片", conversation.result_text(d, s)
         )
         yield _line({"type": "stage", "stage": "DONE", "message": "预览生成完成"})
         yield _line({"type": "result", "draft": d.model_dump(mode="json", exclude_unset=True)})
@@ -256,7 +342,7 @@ async def analyze(request: Request):
     found = await provider.ask(
         Findings, prompts.RECOGNIZE, {**context(s, ref, bool(images)), "text": text}, images
     )
-    await _understand(provider, found)
+    await _understand(provider, found, "" if images else text)
     d = create_draft(found, s, ref, bool(images))
     if request.url.path.endswith("/analyze"):
         allow_partial(d, s)
@@ -372,7 +458,7 @@ async def refine_draft(request: Request):
     if patch.batch and patch.batch.minutes:
         explicit_ids.update(prior_order)
     for item in values(d, "ITEM"):
-        if item.kind not in ("PROJECT", "FLEXIBLE") or item.pendingTime:
+        if item.kind not in ("PROJECT", "FLEXIBLE") or item.pendingTime or _keep_whole(data.instruction):
             continue
         previous = prior.get(item.id)
         if previous and not previous.pendingTime:
@@ -381,7 +467,10 @@ async def refine_draft(request: Request):
             continue
         has_budget = bool(
             item.id in explicit_ids
-            or (previous and (previous.estimatedMinutes or (previous.pendingTime and previous.pendingTime.minutes)))
+            or (
+                previous
+                and (previous.estimatedMinutes or (previous.pendingTime and previous.pendingTime.minutes))
+            )
         )
         budget = item.estimatedMinutes if has_budget else None
         try:

@@ -46,6 +46,7 @@ from .semantics import (
     unique_target,
 )
 from .shapes import Findings, Finding, Edit, Refinement, StepEdit
+from .time_evidence import duration_only
 from .steps import apply_step_edits
 from .partial import (
     activate_pending,
@@ -54,7 +55,9 @@ from .partial import (
     minute,
     normalize_edit_time,
     pending_window,
+    recover_action_start,
     resolve_time,
+    time_point,
 )
 from .academic import (
     Session,
@@ -304,7 +307,7 @@ def changed_course(d: Draft, f: Finding, s: Snapshot, old: Item):
     upsert(d, "COURSE_EXCEPTION", exception, previous)
 
 
-def fixed(d: Draft, i: Item, f: Finding, s: Snapshot):
+def fixed(d: Draft, i: Item, f: Finding, s: Snapshot, reference: datetime | None, images: bool):
     previous = next(
         (b for b in s.blocks if b.itemId == i.id and b.status == "ACTIVE" and b.mobility == "IMMUTABLE"),
         None,
@@ -317,6 +320,9 @@ def fixed(d: Draft, i: Item, f: Finding, s: Snapshot):
         f.startAt = f.startAt or previous.startAt
         f.endAt = f.endAt or previous.endAt
     if not f.startAt or not f.endAt or f.startAt >= f.endAt:
+        i.pendingTime = facts(f, s, reference, images)
+        if not previous and time_point(i):
+            return
         if not f.startAt:
             d.ambiguities.append(issue(i.id, "startAt", "请补充准确的开始时间。"))
         d.ambiguities.append(
@@ -343,6 +349,7 @@ def fixed(d: Draft, i: Item, f: Finding, s: Snapshot):
         revision=previous.revision if previous else 1,
     )
     upsert(d, "BLOCK", block, previous)
+    i.pendingTime = None
 
 
 def set_minutes(target: Item | Step, minutes: int, parts: list[Step] | None = None):
@@ -514,6 +521,7 @@ def create_draft(found: Findings, s: Snapshot, reference: datetime | None, image
         autoEstimateItemIds=[],
     )
     seen = set()
+    explicit_windows: list[Interval] = []
     for data in found.items:
         f = data.model_copy(deep=True)
         f.title = f.title.strip()
@@ -710,14 +718,13 @@ def create_draft(found: Findings, s: Snapshot, reference: datetime | None, image
         for question in f.questions:
             d.ambiguities.append(issue(item.id, "review", question, existing is not None))
         if f.kind == "FIXED":
-            fixed(d, item, f, s)
-            if not any(b.itemId == item.id for b in values(d, "BLOCK")):
-                item.pendingTime = facts(f, s, reference, images)
-            else:
-                item.pendingTime = None
+            fixed(d, item, f, s, reference, images)
         elif f.kind == "COURSE":
             course(d, item, f, s, existing, allow_append=allow_append_course)
         else:
+            explicit_windows.extend(f.executionWindows or [])
+            for part in f.steps:
+                explicit_windows.extend(part.executionWindows)
             if f.steps and not existing:
                 set_steps(d, item, f.steps, s, f.minutes)
             if (
@@ -752,12 +759,6 @@ def create_draft(found: Findings, s: Snapshot, reference: datetime | None, image
                         item.executionWindows = [window]
     patch_calendar(d, s, found.calendar)
     reconcile_courses(d, s)
-    explicit_windows = [
-        w
-        for f in found.items
-        if f.kind in ("FLEXIBLE", "PROJECT")
-        for w in (f.executionWindows or []) + [u for p in f.steps for u in (p.executionWindows or [])]
-    ]
     _unlock_explicit_windows(d, s, explicit_windows)
     summarize(d)
     return d
@@ -1000,7 +1001,10 @@ def refine_context(d: Draft, s: Snapshot | None = None) -> list[dict]:
         issues = [q for q in d.ambiguities if q.targetId == i.id]
         if issues:
             brief["toCheck"] = [dict(field=q.field, message=q.message) for q in issues[:5]]
-        if i.pendingTime:
+        point = time_point(i)
+        if point:
+            brief["timePoint"] = point.isoformat(timespec="minutes")
+        elif i.pendingTime:
             brief["timeUnspecified"] = True
             brief["pendingTime"] = i.pendingTime.model_dump(mode="json", exclude_none=True)
         for q in issues:
@@ -1303,6 +1307,44 @@ def refine(previous: Draft, s: Snapshot, patch: Refinement, instruction: str) ->
     d.ambiguities = [q for q in d.ambiguities if q.field != "instruction"]
     original = values(d, "ITEM")
     extras = _extra_entries(d)
+    # A new appointment already blocks the solver. A second mask on an existing
+    # task (or preference) would continue blocking the slot after it is removed.
+    only_appointment = (
+        patch.additions
+        and all(f.kind == "FIXED" for f in patch.additions)
+        and re.search(r"避开|避让|其余不变|其他不变|自动重排", instruction)
+        and not re.search(
+            r"改|移到|调整为|延长|缩短|作息|保护|休息|每周|每天|另留|预留|第.+[项步]|取消|删除",
+            instruction,
+        )
+        and not any(i.title in instruction for i in original)
+        and not patch.stepEdits
+        and all(
+            edit.model_fields_set.issubset(
+                {
+                    "index",
+                    "evidence",
+                    "executionWindows",
+                    "earliestStartAt",
+                    "autoPlan",
+                    "localDate",
+                    "startAt",
+                    "endAt",
+                    "startClock",
+                    "endClock",
+                }
+            )
+            for edit in patch.edits
+        )
+    )
+    if only_appointment:
+        patch = patch.model_copy(update={"temporary": None, "edits": []})
+    elif (
+        patch.temporary
+        and duration_only(instruction)
+        and any(e.minutes for e in [*patch.edits, *patch.stepEdits])
+    ):
+        patch = patch.model_copy(update={"temporary": None})
     added_temp_rules: list[AvailabilityRule] = []
     if patch.temporary:
         previous_preferences = d.temporaryPreferences or s.preferences
@@ -1387,6 +1429,7 @@ def refine(previous: Draft, s: Snapshot, patch: Refinement, instruction: str) ->
             _refine_extra(d, s, kind, entry, e, instruction)
             continue
         item = original[e.index - 1]
+        recover_action_start(previous, item, e, instruction, s)
         e = normalize_edit_time(e, item, instruction, original, s, d)
         parts = [x for x in values(d, "STEP") if x.itemId == item.id and x.status != "CANCELLED"]
         target_obj = item
@@ -1548,11 +1591,34 @@ def refine(previous: Draft, s: Snapshot, patch: Refinement, instruction: str) ->
                         fields.add("courseRule")
                 tz = zone(s.preferences.timezone)
                 precise = e.startAt or e.endAt or e.localDate or e.startClock or e.endClock
-                dated_note = item.kind == "FLEXIBLE" and item.pendingTime and not parts and not e.autoPlan
-                if item.kind != "COURSE" and (precise or item.kind == "FIXED" and e.minutes):
+                if e.executionWindows and item.kind in ("FLEXIBLE", "PROJECT"):
+                    # A duplicate localDate/startClock must not broaden a bounded interval to midnight.
+                    precise = None
+                dated_note = (
+                    item.kind == "FLEXIBLE"
+                    and item.pendingTime
+                    and not parts
+                    and not e.autoPlan
+                    and not (e.deadlineAt or e.earliestStartAt or e.executionWindows)
+                )
+                if dated_note and e.minutes and e.minutes <= 1440 and not precise:
+                    item.pendingTime.minutes = e.minutes
+                finishing_point = dated_note and item.pendingTime.startMinute is not None and e.minutes
+                if item.kind != "COURSE" and (
+                    precise or finishing_point or item.kind == "FIXED" and e.minutes
+                ):
                     if item.kind == "FIXED" or dated_note:
                         resolve_time(d, item, s, e, patch.publishedAt)
-                        if dated_note and not item.pendingTime:
+                        if dated_note and (
+                            not item.pendingTime
+                            or (
+                                item.pendingTime.startMinute is not None
+                                and (
+                                    item.pendingTime.localDate
+                                    or not any(i.id == item.id for i in s.items)
+                                )
+                            )
+                        ):
                             item.kind = "FIXED"
                             item.estimatedMinutes = item.remainingMinutes = None
                     else:
@@ -1671,7 +1737,7 @@ def refine(previous: Draft, s: Snapshot, patch: Refinement, instruction: str) ->
         check(
             not original
             and not extras
-            or re.search("补|增加|加上|添加|漏|再来|还有|新建|另有|再安排", instruction),
+            or re.search("补|增加|新增|加上|添加|漏|再来|还有|新建|另有|再安排", instruction),
             "请明确说明要增加的事项。",
         )
         check(all(f.intent == "NEW" for f in patch.additions), "只能补充新事项。")

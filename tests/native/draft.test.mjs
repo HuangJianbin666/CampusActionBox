@@ -148,3 +148,37 @@ test('NDJSON import stream parses chunked real stages, validates draft, handles 
   plainParser.push(JSON.stringify(draft))
   assert.equal(plainParser.finish().id,draft.id)
 })
+
+test('import compact status filters transient stages, formats real elapsed seconds and supports cancellation',async()=>{
+  const {CancelHandle,formatBusyLabel,visibleImportStage}=await import('../../frontend/entry/src/main/ets/domain/ImportProgress.ts')
+
+  assert.deepEqual(visibleImportStage({id:'RECOGNIZING',label:'正在识别'}),{id:'RECOGNIZING',label:'正在识别'})
+  assert.deepEqual(visibleImportStage({id:'UNDERSTANDING',label:'正在理解'}),{id:'UNDERSTANDING',label:'正在理解'})
+  assert.deepEqual(visibleImportStage({id:'PLANNING',label:'正在结合已有日程规划'}),{id:'PLANNING',label:'正在结合已有日程规划'})
+  assert.equal(visibleImportStage({id:'ORGANIZING',label:'正在整理'}),null)
+  assert.equal(visibleImportStage({id:'DONE',label:'预览生成完成'}),null)
+
+  assert.equal(formatBusyLabel('',5),'')
+  assert.equal(formatBusyLabel('正在识别',0),'正在识别')
+  assert.equal(formatBusyLabel('正在识别',0.9),'正在识别')
+  assert.equal(formatBusyLabel('正在识别',6),'正在识别 · 6s')
+  assert.equal(formatBusyLabel('正在结合已有日程规划',12.8),'正在结合已有日程规划 · 12s')
+
+  const cancel=new CancelHandle()
+  assert.equal(cancel.cancelled,false)
+  let fired=0
+  let detached=0
+  const unsub=cancel.onCancel(()=>{detached++})
+  unsub()
+  cancel.onCancel(()=>{throw Error('ignore')})
+  cancel.onCancel(()=>{fired++})
+  cancel.cancel()
+  cancel.cancel()
+  assert.equal(cancel.cancelled,true)
+  assert.equal(detached,0)
+  assert.equal(fired,1)
+  // Listeners attached after cancellation execute immediately and safely.
+  let late=0
+  cancel.onCancel(()=>{late++})
+  assert.equal(late,1)
+})

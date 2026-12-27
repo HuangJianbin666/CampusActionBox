@@ -83,7 +83,7 @@ export struct MainButton {
           Glyph({icon:this.icon,px:20,tint:this.secondary?INK:Color.White})
         }
         Text(this.label).fontSize(16).minFontSize(13).maxFontSize(16).maxLines(2).textAlign(TextAlign.Center).fontWeight(FontWeight.Medium)
-          .fontColor(this.destructive?DANGER:this.secondary?INK:Color.White)
+          .fontColor(this.destructive?DANGER:this.secondary?INK:Color.White).flexShrink(1)
       }.justifyContent(FlexAlign.Center).width('100%')
     }.width('100%').height('auto').constraintSize({minHeight:50}).padding({left:8,right:8,top:9,bottom:9}).borderRadius(16)
     .backgroundColor(this.destructive?$r('app.color.rose'):this.secondary?TINT:FILL)

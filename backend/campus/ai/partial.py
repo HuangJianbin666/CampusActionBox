@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import re
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 
-from ..dto import Block, Draft, Interval, Item, PendingTime, Snapshot, UpsertBlock, UpsertItem
+from ..dto import Block, Draft, Interval, Item, PendingTime, Snapshot, UpsertBlock, UpsertItem, UpsertStep
 from ..scheduler.timebox import check, exact, local, zone
-from .semantics import _explicit_dates, relative_day, uid, fixed_time_evidence, date_clause
+from .semantics import _explicit_dates, relative_day, uid, date_clause
 from .shapes import Edit, Finding
+from .time_evidence import CLOCK, DEADLINE_CUE, action_clock, clock_range, duration_only, fixed_time_evidence
+
+
+def _source_text(item: Item) -> str:
+    if item.description and item.title in item.description:
+        return item.description
+    return f"{item.title}\n{item.description}".strip()
 
 _RELATIVE = re.compile(
     r"大后天|后天|今天|今晚|今日|明天|明晚|明早|明日|月底|月末|本月结束|"
@@ -23,6 +30,22 @@ def minute(clock: str | None, stamp: datetime | None, tz) -> int | None:
     if stamp:
         v = stamp.astimezone(tz)
         return v.hour * 60 + v.minute
+    return None
+
+
+def time_point(item: Item) -> datetime | None:
+    """An exact local clock, independent of whether the item reserves an interval."""
+    h = item.pendingTime
+    if (
+        item.kind == "FIXED"
+        and h
+        and h.localDate
+        and not h.relativeDay
+        and h.startMinute is not None
+        and h.endMinute is None
+        and h.minutes is None
+    ):
+        return datetime.combine(h.localDate, time(*divmod(h.startMinute, 60)))
     return None
 
 
@@ -45,36 +68,6 @@ def pending_window(hint: PendingTime | None, tz) -> Interval | None:
     )
 
 
-_DEADLINE_CUE = re.compile(r"截止|之前|前交|前提交|前完成|以前|ddl", re.IGNORECASE)
-_CLOCK_RANGE = re.compile(
-    r"(上午|早上|早晨|中午|下午|晚上|傍晚)?\s*(\d{1,2})(?:[:：](\d{2})|点(半|\d{1,2}分?)?)\s*"
-    r"[-~—–～至到]\s*(上午|早上|早晨|中午|下午|晚上|傍晚)?\s*(\d{1,2})(?:[:：](\d{2})|点(半|\d{1,2}分?)?)"
-)
-_SINGLE_CLOCK = re.compile(
-    r"(上午|早上|早晨|中午|下午|晚上|傍晚)?\s*(\d{1,2})(?:[:：](\d{2})|点(半|\d{1,2}分?)?)"
-)
-
-
-def _clock_minute(period: str | None, hour_text: str, colon_min: str | None, dian_min: str | None) -> int | None:
-    hour = int(hour_text)
-    if colon_min is not None:
-        mins = int(colon_min)
-    elif dian_min == "半":
-        mins = 30
-    elif dian_min:
-        mins = int(re.sub(r"\D", "", dian_min))
-    else:
-        mins = 0
-    if not (0 <= hour <= 24 and 0 <= mins <= 59):
-        return None
-    if period in ("下午", "晚上", "傍晚") and 1 <= hour <= 11:
-        hour += 12
-    elif period == "中午" and 1 <= hour <= 5:
-        hour += 12
-    total = hour * 60 + mins
-    return total if 0 <= total <= 1440 else None
-
-
 def text_hint(text: str, today: date) -> tuple[PendingTime | None, bool]:
     """Extract an unambiguous single-date hint from raw text (and whether it is a deadline cue)."""
     raw = text.strip()
@@ -84,22 +77,7 @@ def text_hint(text: str, today: date) -> tuple[PendingTime | None, bool]:
     day = next(iter(dates)) if len(dates) == 1 else (relative_day(raw, today) if not dates else None)
     if not day:
         return None, False
-    start_min: int | None = None
-    end_min: int | None = None
-    if m := _CLOCK_RANGE.search(raw):
-        p1, p2 = m[1], m[5] or m[1]
-        start_min = _clock_minute(p1, m[2], m[3], m[4])
-        end_min = _clock_minute(p2, m[6], m[7], m[8])
-        if start_min is not None and end_min is not None and end_min <= start_min and not m[5] and end_min + 720 <= 1440:
-            end_min += 720
-    else:
-        clocks = [
-            _clock_minute(m[1], m[2], m[3], m[4])
-            for m in _SINGLE_CLOCK.finditer(raw)
-        ]
-        clocks = [c for c in clocks if c is not None]
-        if len(clocks) == 1:
-            start_min = clocks[0]
+    start_min, end_min = clock_range(raw)
     hint = PendingTime(
         localDate=day,
         startMinute=start_min if start_min != 1440 else 0,
@@ -107,7 +85,7 @@ def text_hint(text: str, today: date) -> tuple[PendingTime | None, bool]:
         minutes=None,
         relativeDay=None,
     )
-    return hint, bool(_DEADLINE_CUE.search(raw))
+    return hint, bool(DEADLINE_CUE.search(raw))
 
 
 def activate_pending(
@@ -122,7 +100,7 @@ def activate_pending(
         return
     is_deadline = False
     if not hint.localDate and today and not item.executionWindows and not item.deadlineAt and not item.earliestStartAt:
-        raw = item.description if item.description and item.title in item.description else f"{item.title}\n{item.description}".strip()
+        raw = _source_text(item)
         inferred, is_deadline = text_hint(raw, today)
         if inferred:
             hint = inferred
@@ -329,10 +307,145 @@ def allow_partial(d: Draft, s: Snapshot, published: datetime | None = None):
                 q.blocking = False
 
 
+def recover_action_start(previous: Draft, item: Item, e: Edit, instruction: str, s: Snapshot) -> None:
+    """Repair a pre-fix, unconfirmed one-action draft when the user supplies its duration."""
+    history = previous.conversation or []
+    if not (
+        e.minutes
+        and not e.step
+        and item.kind == "FLEXIBLE"
+        and item.deadlineAt
+        and not (item.earliestStartAt or item.executionWindows or item.pendingTime)
+        and len(previous.operations) == 1
+        and previous.operations[0].expectedRevision is None
+        and not previous.wholePlan
+        and history
+        and previous.draftRevision == len(history)
+    ):
+        return
+    # Do not reinterpret a manual correction, a different deadline or a later time instruction.
+    if not all(duration_only(line) for line in [t.user for t in history[1:]] + [instruction]):
+        return
+    clock = action_clock(history[0].user)
+    wall = item.deadlineAt.astimezone(zone(s.preferences.timezone))
+    if (
+        not clock
+        or clock.deadline
+        or clock.minute_of_day != wall.hour * 60 + wall.minute
+        or wall <= s.now
+    ):
+        return
+    # Use the original resolved date, even when the draft was reopened on another day.
+    item.kind = "FIXED"
+    item.deadlineAt = item.estimatedMinutes = item.remainingMinutes = None
+    item.pendingTime = PendingTime(
+        localDate=wall.date(),
+        startMinute=clock.minute_of_day,
+        endMinute=None,
+        minutes=None,
+        relativeDay=None,
+    )
+
+
+def _change_time_role(e: Edit, item: Item, proof: str, day: date | None, s: Snapshot, d: Draft) -> bool:
+    """An explicit correction may change the time role of one *new* simple action."""
+    if (
+        item.kind not in ("FIXED", "FLEXIBLE")
+        or e.step
+        or e.replaceSteps
+        or e.remove
+        or any(isinstance(op, UpsertStep) and op.value.itemId == item.id for op in d.operations)
+        or any(x.itemId == item.id for x in s.steps)
+    ):
+        return False
+    timing = action_clock(proof, item.title, follow_up=True)
+    if not timing:
+        return False
+    stored = any(i.id == item.id for i in s.items)
+    block = next(
+        (op for op in d.operations if isinstance(op, UpsertBlock) and op.value.itemId == item.id),
+        None,
+    )
+    tz = zone(s.preferences.timezone)
+    prior = block.value.startAt if block else item.deadlineAt
+    if not day and prior:
+        day = prior.astimezone(tz).date()
+    if not day and item.pendingTime:
+        day = item.pendingTime.localDate
+    minute_of_day = timing.minute_of_day
+    if (
+        prior
+        and minute_of_day < 720
+        and prior.astimezone(tz).hour == minute_of_day // 60 + 12
+        and not re.search(r"上午|早晨|早上|明早|凌晨|中午|下午|晚上|今晚|明晚|傍晚|(?<!\d)0\d", proof)
+    ):
+        # “下午四点前” → “改回四点整” inherits the period from the current draft.
+        minute_of_day += 720
+    if timing.deadline:
+        if item.kind != "FIXED" or not day:
+            return False
+        check(
+            not stored and (not block or block.expectedRevision is None),
+            "已有固定日程不能直接改为截止任务，请先核对原日程。",
+        )
+        old_minutes = item.pendingTime.minutes if item.pendingTime else None
+        if block:
+            old_minutes = int((block.value.endAt - block.value.startAt).total_seconds() // 60)
+            d.operations.remove(block)
+        item.kind = "FLEXIBLE"
+        item.pendingTime = None
+        item.estimatedMinutes = item.remainingMinutes = timing.duration or old_minutes or e.minutes
+        e.deadlineAt = exact(local(day, minute_of_day, tz), tz)
+        e.startAt = e.startClock = e.localDate = e.endAt = e.endClock = None
+        e.earliestStartAt = e.executionWindows = e.minutes = None
+        e.autoPlan = True
+    else:
+        if item.kind != "FLEXIBLE":
+            return False
+        if not item.pendingTime:
+            if stored or not re.search(
+                r"准时|整交|定点|固定|按时交|不要提前|不是截止|改回|点交|点提交", proof
+            ):
+                return False
+            # Never retain the old deadline on a fixed block that starts at that instant.
+            item.kind = "FIXED"
+            e.minutes = timing.duration or e.minutes or item.estimatedMinutes
+            item.deadlineAt = item.earliestStartAt = None
+            item.executionWindows = []
+            item.estimatedMinutes = item.remainingMinutes = None
+        elif timing.duration:
+            e.minutes = timing.duration
+        elif not fixed_time_evidence(CLOCK.sub("", proof))[1]:
+            e.minutes = None
+        e.deadlineAt = e.earliestStartAt = e.executionWindows = None
+        e.startAt = e.endAt = e.endClock = e.autoPlan = None
+        e.localDate = day
+        e.startClock = "%02d:%02d" % divmod(minute_of_day, 60)
+    # Only the mutually exclusive timing fields are implicit in this switch.
+    e.clear = [k for k in e.clear if k not in ("deadlineAt", "earliestStartAt", "executionWindows")]
+    return True
+
+
 def normalize_edit_time(
     e: Edit, item: Item, instruction: str, items: list[Item], s: Snapshot, d: Draft
 ) -> Edit:
     """Anchor a date to its own clause, never to another item's date in the preview."""
+    if e.minutes and duration_only(instruction):
+        return Edit(index=e.index, step=e.step, minutes=e.minutes)
+    if (
+        (item.kind == "FIXED" or item.pendingTime)
+        and e.minutes
+        and not (
+            CLOCK.search(instruction)
+            or _RELATIVE.search(instruction)
+            or _explicit_dates(instruction, s.now.date())
+            or re.search(r"改到|改至|挪到|推迟|提前|顺延|延后|往[前后]", instruction)
+        )
+    ):
+        # Recompute the end from the saved start. A duration alone cannot move the event.
+        e = e.model_copy(deep=True)
+        e.localDate = e.startAt = e.endAt = e.startClock = e.endClock = None
+        e.deadlineAt = e.earliestStartAt = e.executionWindows = None
     if item.kind == "FIXED" and e.reminderMinutes is not None:
         clock_range, length = fixed_time_evidence(instruction)
         e = e.model_copy(deep=True)
@@ -341,7 +454,14 @@ def normalize_edit_time(
             if not clock_range and not re.search(r"结束|持续|开到|截止|到\s*\d", instruction):
                 e.endClock = e.endAt = None
     if item.kind == "COURSE" or not (
-        e.startAt or e.endAt or e.deadlineAt or e.earliestStartAt or e.localDate
+        e.startAt
+        or e.endAt
+        or e.deadlineAt
+        or e.earliestStartAt
+        or e.localDate
+        or e.startClock
+        or e.executionWindows
+        or e.autoPlan
     ):
         return e
     tz = zone(s.preferences.timezone)
@@ -364,6 +484,20 @@ def normalize_edit_time(
         deadlines = [c for c in clauses if re.search("截止|之前|提交|交表", c)]
         if len(deadlines) == 1:
             proof = deadlines[0]
+    # The app's “结合原文…截止时间…自动规划” wrapper names fields to extract.
+    # It is not evidence that the original text contained a deadline.
+    if item.pendingTime and "原文" in instruction and len(items) == 1:
+        source = _source_text(item)[:1500]
+        if source and instruction.endswith(source) and CLOCK.search(source):
+            proof = source
+            reference = re.search(
+                r"(?:通知发布|原文记录)时间[：:]\s*(\d{4}-\d\d-\d\d)", instruction[: -len(source)]
+            )
+            if reference:
+                try:
+                    today = date.fromisoformat(reference[1])
+                except ValueError:
+                    pass
     proof = date_clause(proof, item.title, item.kind)
     days = {relative_day(m[0], today) for m in _RELATIVE.finditer(proof)}
     days.discard(None)
@@ -376,9 +510,19 @@ def normalize_edit_time(
         else None
     )
     updated = e.model_copy(deep=True)
+    if (day or not (dates or days)) and _change_time_role(updated, item, proof, day, s, d):
+        return updated
     if day:
         if e.localDate:
             updated.localDate = day
+        if e.executionWindows and not e.deadlineAt:
+            # A date change may arrive as a window with a stale date from the prior turn.
+            starts = {window.startAt.astimezone(tz).date() for window in e.executionWindows}
+            if len(starts) == 1:
+                shift = day - next(iter(starts))
+                for window in updated.executionWindows:
+                    window.startAt = window.startAt.astimezone(tz) + shift
+                    window.endAt = window.endAt.astimezone(tz) + shift
         for field in ("deadlineAt", "earliestStartAt", "startAt", "endAt"):
             stamp = getattr(e, field)
             if stamp:
