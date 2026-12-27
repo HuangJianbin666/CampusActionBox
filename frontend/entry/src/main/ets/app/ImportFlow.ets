@@ -12,7 +12,7 @@ import { workingDraft, participate, workItems, remember, threadKey, planSummary 
 import { activatePending, isTimePoint, needsInfo, needsTextParse, pendingItems, preserveRawPoint, sourceTextOf, textDraft, timeHint, upgradePreview } from '../domain/Pending'
 import { localInput, windowLabel } from '../domain/Views'
 import { calibrate } from '../domain/Calibration'
-import { ImportStage, ImportStageId, stageLabel } from '../domain/ImportProgress'
+import { CancelHandle, ImportStage, ImportStageId, formatBusyLabel, stageLabel, visibleImportStage } from '../domain/ImportProgress'
 
 export function blankRecord(): DraftRecord {
   const now=Date.now()
@@ -26,7 +26,8 @@ export class ImportFlow {
   @Trace record:DraftRecord=blankRecord()
   @Trace busy:string=''
   @Trace stage:ImportStageId|''=''
-  @Trace completedStages:ImportStageId[]=[]
+  @Trace elapsed:number=0
+  @Trace canCancel:boolean=false
   @Trace error:string=''
   @Trace instruction:string=''
   @Trace highlights:string[]=[]
@@ -35,9 +36,14 @@ export class ImportFlow {
   private stored:string=''
   private saving:Promise<void>=Promise.resolve()
   private handle:number=-1
+  private elapsedHandle:number=-1
+  private activeCancel:CancelHandle|null=null
   private generation:number=0
 
   constructor(vm: Model) { this.vm=vm }
+
+  @Computed
+  get busyLabel():string { return formatBusyLabel(this.busy,this.elapsed) }
 
   @Computed
   get draft():Draft|null { return this.record.draft }
@@ -53,22 +59,57 @@ export class ImportFlow {
   load(record?:DraftRecord):void {
     clearTimeout(this.handle)
     this.generation++
+    this.abortActive()
     this.record=record?copy(record):blankRecord()
     this.stored=record?fingerprint(record):''
     this.error=''
     this.instruction=record?.pendingInstruction ?? ''
     this.busy=''
     this.stage=''
-    this.completedStages=[]
     this.changed=false
     this.needsReview=false
     this.highlights=[]
   }
 
-  private setStage(id:ImportStageId,label?:string):void {
-    if (this.stage && this.stage!=='SAVING' && this.stage!==id && !this.completedStages.includes(this.stage)) {
-      this.completedStages=this.completedStages.concat([this.stage])
+  private stopElapsed():void {
+    if (this.elapsedHandle>=0) {
+      clearInterval(this.elapsedHandle)
+      this.elapsedHandle=-1
     }
+    this.elapsed=0
+  }
+
+  private startElapsed(generation:number):void {
+    this.stopElapsed()
+    const startedAt=Date.now()
+    this.elapsedHandle=setInterval(():void=>{
+      if (this.generation!==generation) {
+        this.stopElapsed()
+        return
+      }
+      this.elapsed=Math.max(0,Math.floor((Date.now()-startedAt)/1000))
+    },1000)
+  }
+
+  private abortActive():void {
+    const pending=this.activeCancel
+    this.activeCancel=null
+    this.canCancel=false
+    this.stopElapsed()
+    pending?.cancel()
+  }
+
+  cancelAnalyze():void {
+    if (!this.canCancel) return
+    this.generation++
+    this.abortActive()
+    this.busy=''
+    this.stage=''
+    this.error=''
+    this.vm.notify('已取消识别，输入已保留')
+  }
+
+  private setStage(id:ImportStageId,label?:string):void {
     this.stage=id
     this.busy=label ?? stageLabel(id)
   }
@@ -366,21 +407,26 @@ export class ImportFlow {
   async analyze():Promise<void> {
     if (this.busy || (!this.record.text.trim() && !this.record.images.length)) return
     const generation=this.generation
-    this.completedStages=[]
+    const cancel=new CancelHandle()
+    this.activeCancel=cancel
+    this.canCancel=true
+    this.startElapsed(generation)
     this.stage=''
     this.setStage('SAVING','保存输入')
     this.error=''
     try {
       await this.save()
+      if (generation!==this.generation) return
       const hash=await this.vm.client.hash(this.record)
       if (generation!==this.generation) return
       const req=snapshot(this.vm.data,Date.now())
       const id=uuid()
       this.setStage('RECOGNIZING','正在识别')
       const d=await this.vm.client.analyze(this.record,req,id,(s:ImportStage)=>{
-        if (generation!==this.generation || s.id==='DONE') return
-        this.setStage(s.id,s.label)
-      })
+        if (generation!==this.generation) return
+        const shown=visibleImportStage(s)
+        if (shown) this.setStage(shown.id,shown.label)
+      },cancel)
       if (generation!==this.generation) return
       requireRule(d.baseRevision===req.revision && (!d.plan || d.plan.requestId===id),'识别版本不匹配，请重试')
       // A greeting or unrecognized image is not a task until the user opts in.
@@ -391,14 +437,15 @@ export class ImportFlow {
       }
       const updated=await this.review(d,true)
       if (generation!==this.generation) return
+      this.canCancel=false
       const next=copy(this.record)
       next.hash=hash
       next.repeatedSource=repeatSource(this.vm.data,hash)
       next.keepSourceImage=false
       this.record=next
       await this.accept(d,false)
+      if (generation!==this.generation) return
       this.changed=updated && !calibrated && d.baseRevision!==req.revision
-      this.setStage('DONE','预览生成完成')
       if (this.vm.path.getAllPathName().slice(-1)[0]==='import') this.vm.go('preview')
       else this.vm.notify('导入预览已保存')
     } catch (e) {
@@ -411,9 +458,11 @@ export class ImportFlow {
       }
     } finally {
       if (this.generation===generation) {
+        this.stopElapsed()
+        this.activeCancel=null
+        this.canCancel=false
         this.busy=''
         this.stage=''
-        this.completedStages=[]
       }
     }
   }
