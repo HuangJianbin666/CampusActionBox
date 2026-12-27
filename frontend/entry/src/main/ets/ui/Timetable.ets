@@ -135,10 +135,11 @@ export struct Timetable {
   @Computed
   get dates():string[]{return weekDates(this.vm.focusDay||this.vm.today,this.vm.data.options.weekStart,this.vm.single)}
   @Computed
+  get itemColors():Map<string,number>{return calendarColors(this.vm.schedule)}
+  @Computed
   get cells():Cell[]{
     const cells:Cell[]=[]
-    const colors=calendarColors(this.vm.schedule)
-    this.dates.forEach((d:string,i:number)=>cells.push(...layout(this.vm.schedule,d,i,this.history,colors)))
+    this.dates.forEach((d:string,i:number)=>cells.push(...layout(this.vm.schedule,d,i,this.history,this.itemColors)))
     return cells
   }
   @Computed
@@ -251,6 +252,10 @@ export struct Timetable {
   color(c:Cell):Resource {
     if(this.blocked(c))return $r('app.color.rose')
     return [TINT,$r('app.color.lilac'),$r('app.color.green'),$r('app.color.sand'),$r('app.color.aqua'),$r('app.color.blush')][c.color]
+  }
+  pointColor(group:PointGroup):Resource {
+    return [TINT,$r('app.color.lilac'),$r('app.color.green'),$r('app.color.sand'),$r('app.color.aqua'),$r('app.color.blush')][
+      this.itemColors.get(group.points[0].itemId) ?? 0]
   }
   agendaColor(it:WeekAgendaItem):Resource {
     const c=this.cellMap.get(it.cellId)
@@ -462,16 +467,18 @@ export struct Timetable {
   @Builder
   point(group:PointGroup) {
     Row({space:3}) {
-      if(this.vm.single) { Circle({width:6,height:6}).fill(CARD).stroke(INK).strokeWidth(1.6) }
       Text(group.points.length>1?group.points.length+' 项':group.points[0].title)
-        .fontColor(INK).fontWeight(FontWeight.Medium).fontSize(this.vm.single?13:11)
-        .minFontSize(this.vm.single?11:9).maxFontSize(this.vm.single?13:11).maxFontScale(this.vm.single?1.3:1.12)
-        .maxLines(this.vm.single?1:2).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
+        .fontColor(TEXT).fontWeight(FontWeight.Medium).fontSize(this.vm.single?13:10)
+        .lineHeight(this.vm.single?18:12).minFontSize(this.vm.single?11:9).maxFontSize(this.vm.single?13:10)
+        .maxFontScale(this.vm.single?1.35:1.1)
+        .maxLines(1).textOverflow({overflow:TextOverflow.Ellipsis}).layoutWeight(1)
       if(this.vm.single) {
-        Text(hm(group.minute)).fontSize(12).maxFontScale(1.3).fontColor(INK)
+        Text(hm(group.minute)).fontSize(11).maxFontScale(1.3).fontColor(SUB).maxLines(1)
       }
-    }.width(this.col-3).height(28).clip(true).padding({left:this.vm.single?7:2,right:this.vm.single?7:2}).backgroundColor(CARD)
-      .border({width:group.points.some(p=>'point:'+p.itemId===this.vm.focusId)?2:1,color:INK}).borderRadius(8)
+    }.width(this.col-2).height(28).clip(true).padding({left:this.vm.single?8:2,right:this.vm.single?8:1})
+      .backgroundColor(this.pointColor(group))
+      .border({width:group.points.some(p=>'point:'+p.itemId===this.vm.focusId)?2:0,color:BLUE})
+      .borderRadius(this.vm.single?12:8)
       .position({x:AXIS+1+group.dayIndex*this.col,y:Math.max(0,Math.min(this.dayHeight-28,this.yOf(group.minute)-14))})
       .translate({x:this.pageX}).zIndex(4).responseRegion({x:0,y:-10,width:'100%',height:48})
       .accessibilityGroup(true).accessibilityText(group.points.map((p:StartPoint)=>hm(p.minute)+' '+p.title).join('、'))
