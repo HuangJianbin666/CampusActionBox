@@ -1,6 +1,7 @@
 import type { Snapshot, Block, Item, Step, AvailabilityRule } from './Contracts'
 import { calendar, dateKey, inDay, at, ms, weekday, MINUTE } from './Time'
 import { requireRule } from './Rules'
+import { strictAnchors } from './ScheduleConflicts'
 
 export interface Span {
   start: number
@@ -75,6 +76,10 @@ export function freeDays(s:Snapshot,start:number,end:number,exclude:Set<string>=
   const pad=Math.max(p.bufferMinutes ?? 0,p.breakMinutes)*MINUTE
   const all=calendar(s,start-pad,end+pad).filter(b=>!exclude.has(b.id))
   const busy=all.map(b=>padded(span(b),b.mobility==='IMMUTABLE'?(p.bufferMinutes ?? 0):p.breakMinutes))
+  // Exact fixed timepoints do not reserve duration or daily budget, but a
+  // planned task must not cover the instant they occur.
+  const anchors=strictAnchors(s,start-pad,end+pad).filter(a=>a.end===null)
+    .map(a=>({start:a.start,end:a.start+MINUTE}))
   const days:DayWindows[]=[]
   const last=dateKey(end-1,zone)
   let key=dateKey(start,zone)
@@ -86,7 +91,7 @@ export function freeDays(s:Snapshot,start:number,end:number,exclude:Set<string>=
     const base=subtract(ranges('AVAILABLE',false),ranges('PROTECTED',false))
     const open=subtract(merge(base.concat(ranges('AVAILABLE',true))),ranges('PROTECTED',true))
     const valid=intersect(open,[{start,end}])
-    const windows=subtract(valid,busy)
+    const windows=subtract(valid,busy.concat(anchors))
     let used=s.dailyUsage?.find(x=>x.localDate===key)?.minutes ?? 0
     const a=Math.max(start,at(key,0,zone)),b=Math.min(end,at(key,1440,zone))
     for (const booked of all) {

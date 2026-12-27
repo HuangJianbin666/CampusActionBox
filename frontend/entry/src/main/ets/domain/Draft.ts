@@ -12,7 +12,8 @@ import { requireRule, assertDomain, pruneCourseExceptions } from './Rules'
 import { applyPlan, validatePlan } from './Planner'
 import { merge, subtract } from './Availability'
 import type { Span } from './Availability'
-import { at, dateKey, inDay, ms, iso, live, MINUTE, occupied, weekday } from './Time'
+import { at, dateKey, inDay, ms, iso, live, MINUTE, occupied, weekday, DAY } from './Time'
+import { strictConflicts, autoConflictItemIds } from './ScheduleConflicts'
 
 export function draftItems(d:Draft):Item[] {
   return d.operations.filter(x=>x.op==='UPSERT_ITEM').map(x=>(x as UpsertItem).value)
@@ -341,9 +342,13 @@ export function confirmDraft(state:State,action:Action,record:DraftRecord):void 
     d.plan && (d.operations.length || d.plan.operations.length),'没有需要保存的变化')
   requireRule(record.repeatedSource || !repeatSource(state,record.hash),'已存在同一来源，请重新预览')
   const proposed=overlay(state,d,action.at)
-  if (onlyUntimed(d)) {
-    requireRule(!d.plan?.operations.length,'本次导入不占用时长，不能移动已有时段')
-    action.skipReplan=true
+  if (onlyUntimed(d) && !d.plan?.operations.length) {
+    const conflicts=autoConflictItemIds(strictConflicts(proposed.schedule,action.at,action.at+30*DAY))
+    // An exact timepoint normally needs no solver pass. If it overlaps an
+    // existing soft plan and the preflight solver was unavailable, still queue
+    // the repair instead of leaving that old block silently invalidated.
+    action.skipReplan=conflicts.length===0
+    if(conflicts.length)action.affected=Array.from(new Set([...(action.affected ?? []),...conflicts]))
     action.plan=undefined
   } else if (d.planDeferred && !d.plan) {
     action.plan=undefined

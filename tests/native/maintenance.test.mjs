@@ -328,3 +328,27 @@ test('broad recovery excludes only the twice-missed task, not every movable task
   assert.equal(next.result.unscheduled.length,0)
   assert.ok(next.result.operations.some(o=>o.block?.itemId==='urgent'))
 })
+
+test('maintenance replans a fixed-point conflict after a regular command',async()=>{
+  const db=new DB(),repo=await start(db,repairAfterCommand)
+  await repo.command(action('legacy',0,'ADD',now),s=>{
+    s.schedule.preferences.breakMinutes=0
+    const review=newItem('review','考试复习','FLEXIBLE',s.schedule.preferences)
+    review.estimatedMinutes=review.remainingMinutes=60
+    s.schedule.items.push(review)
+    s.schedule.blocks.push(newBlock('review-block',review,now+7*h,now+8*h))
+    const seminar=newItem('seminar','研讨会','FIXED',s.schedule.preferences)
+    seminar.pendingTime={localDate:'2026-11-30',startMinute:900,endMinute:null,minutes:null,relativeDay:null}
+    s.schedule.items.push(seminar)
+  })
+  assert.equal(repo.state.schedule.blocks.find(b=>b.id==='review-block').status,'INVALIDATED')
+  const w=worker(repo,async req=>offline(req))
+  await w.drain(true)
+  const after=repo.state.schedule
+  assert.equal(after.items.find(i=>i.id==='seminar').kind,'FIXED')
+  assert.equal(after.blocks.some(b=>b.itemId==='seminar'),false)
+  const active=after.blocks.filter(b=>b.itemId==='review' && b.status==='ACTIVE')
+  assert.equal(active.length,1)
+  assert.equal(ms(active[0].endAt)-ms(active[0].startAt),60*MINUTE)
+  assert.ok(!(ms(active[0].startAt)<=now+7*h && now+7*h<ms(active[0].endAt)))
+})

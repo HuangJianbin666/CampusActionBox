@@ -1,6 +1,7 @@
 import type { Snapshot, Item, Step, Block, Preferences } from './Contracts'
 import { at, dateKey, ms, live, weekday, courseDay, courses, overlaps, occupied, iso, DAY } from './Time'
 import type { State } from './State'
+import { strictAnchors } from './ScheduleConflicts'
 
 export function requireRule(ok: unknown, message: string): asserts ok {
   if (!ok) throw Error(message)
@@ -176,10 +177,16 @@ export function protectCalendar(state: State, now: number): string[] {
   if (!candidates.length) return []
   const last = candidates.reduce((v, b) => Math.max(v, ms(b.endAt)), now + DAY)
   const busy: Block[] = s.blocks.filter(b => b.mobility === 'IMMUTABLE' && occupied(b)).concat(courses(s, now, last))
+  const fixedPoints=strictAnchors(s,now,last).filter(a=>a.end===null).map(a=>a.start)
+  const atFixedPoint=(b:Block):boolean=>{
+    const a=Math.max(now,ms(b.startAt)),z=ms(b.endAt)
+    return fixedPoints.some(p=>a<=p && p<z)
+  }
   const affected = new Set<string>()
   const locks=candidates.filter(b => b.mobility === 'LOCKED')
   for (const b of locks) {
-    const conflict = busy.concat(locks).some(x => x!==b && overlaps(ms(x.startAt), ms(x.endAt), Math.max(now,ms(b.startAt)), ms(b.endAt)))
+    const conflict = busy.concat(locks).some(x => x!==b && overlaps(ms(x.startAt), ms(x.endAt), Math.max(now,ms(b.startAt)), ms(b.endAt))) ||
+      atFixedPoint(b)
     const status = conflict ? 'BLOCKED' : 'ACTIVE'
     if (status !== b.status) {
       b.status = status
@@ -188,7 +195,8 @@ export function protectCalendar(state: State, now: number): string[] {
   }
   busy.push(...candidates.filter(b => b.mobility === 'LOCKED'))
   for (const b of candidates.filter(b => b.mobility === 'MOVABLE')) {
-    if (!busy.some(x => overlaps(ms(x.startAt), ms(x.endAt), Math.max(now,ms(b.startAt)), ms(b.endAt)))) continue
+    if (!busy.some(x => overlaps(ms(x.startAt), ms(x.endAt), Math.max(now,ms(b.startAt)), ms(b.endAt))) &&
+      !atFixedPoint(b)) continue
     if (ms(b.startAt) < now) {
       b.endAt = iso(now)
       b.status = 'INVALIDATED'

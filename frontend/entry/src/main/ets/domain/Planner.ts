@@ -4,11 +4,12 @@ import type {
 } from './Contracts'
 import { copy, snapshot } from './State'
 import type { Action, State } from './State'
-import { iso, ms, MINUTE, live, at, dateKey, occupied } from './Time'
+import { iso, ms, MINUTE, live, at, dateKey, occupied, overlaps } from './Time'
 import { topo, requireRule } from './Rules'
 import { equal } from './Changes'
 import type { Span, DayWindows } from './Availability'
 import { eligible, freeDays, minutes, padded, remaining, riskScore, span, subtract } from './Availability'
+import { strictAnchors } from './ScheduleConflicts'
 
 interface Window extends Span {
   day:number
@@ -410,6 +411,13 @@ export function validatePlan(request:PlanRequest,result:PlanResult):Block[] {
     const u=p.units.get(k)
     requireRule(u && u.itemId===b.itemId && u.stepId===b.stepId,'时间块关联对象无效')
     slots.set(k,(slots.get(k) ?? []).concat(span(b)))
+  }
+  for(const ranges of slots.values()) for(const r of ranges) {
+    for(const anchor of strictAnchors(p.request.snapshot,p.start,p.end)) {
+      const overlap=anchor.end===null ? r.start<=anchor.start && anchor.start<r.end :
+        overlaps(anchor.start,anchor.end,r.start,r.end)
+      requireRule(!overlap,'固定安排与计划仍有冲突，请重新安排')
+    }
   }
   check(p,slots)
   const expected=unscheduled(p,slots)

@@ -6,6 +6,8 @@ import { applyPlan, brokenLocks, improvesExisting } from './Planner'
 import { improve,solveChecked } from './Horizon'
 import { expire } from './Lifecycle'
 import { executionMinutes,remaining } from './Availability'
+import { strictConflicts, autoConflictItemIds } from './ScheduleConflicts'
+import { protectCalendar } from './Rules'
 import type { Repository } from '../data/Repository'
 
 export type Solver=(req:PlanRequest)=>Promise<PlanResult>
@@ -80,6 +82,14 @@ export class Maintenance {
           await this.db.command(a,state=>{
             for(const block of state.schedule.blocks)if(blocked.has(block.id))block.status='BLOCKED'
           })
+        }
+        const conflicts=autoConflictItemIds(strictConflicts(snapshot(this.db.state,now,30),now,now+30*DAY))
+        if(conflicts.length) {
+          const a=cmd(this.uid(),this.db.state.schedule,now,'REPLAN','FIXED_CHANGED',
+            '检测到固定安排与计划冲突，正在重新安排受影响的时段')
+          a.affected=conflicts
+          // protectCalendar records every invalidated movable block in action.affected.
+          await this.db.command(a,state=>protectCalendar(state,now))
         }
         await this.db.refreshReminders(now)
       }

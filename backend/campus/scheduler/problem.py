@@ -128,6 +128,25 @@ class Problem:
             )
         topo = topology(steps, ((e.predecessorId, e.successorId) for e in s.dependencies))
         self._init_calendar()
+        # A fixed timepoint does not reserve duration or daily budget, but a
+        # planned task must not cover the instant it occurs.
+        self.point_anchors: list[int] = []
+        for i in s.items:
+            h = i.pendingTime
+            if (
+                i.kind == "FIXED"
+                and i.status in LIVE
+                and h
+                and h.localDate
+                and not h.relativeDay
+                and h.startMinute is not None
+                and h.endMinute is None
+                and h.minutes is None
+            ):
+                minute = local(h.localDate, h.startMinute, self.zone)
+                if self.start <= minute < self.end:
+                    self.point_anchors.append(minute)
+        self.point_anchors = sorted(set(self.point_anchors))
         derived = course_blocks(s, self.start - self.buffer, self.end + self.buffer)
         canonical = {b.id: b for b in derived}
         immutable = [(lower(b.startAt) - self.buffer, upper(b.endAt) + self.buffer) for b in derived]
@@ -187,6 +206,8 @@ class Problem:
         self.busy = merge(self.busy)
         for d in self.days:
             d.free = subtract(d.free, self.immutable)
+            if self.point_anchors:
+                d.free = subtract(d.free, [(point, point + 1) for point in self.point_anchors])
             for b in preserved:
                 if b.status != "ACTIVE":
                     continue

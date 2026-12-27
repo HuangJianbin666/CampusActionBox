@@ -88,6 +88,10 @@ def validate_slots(p: Problem, slots: Placement):
                 )
             window = next((j for left, right, j in u.windows if left <= a and b <= right), None)
             check(window is not None, "请检查可用时间，避开课程、已确定的安排和休息时段。")
+            check(
+                not any(a <= point < b for point in p.point_anchors),
+                "计划覆盖了固定事项的时间点。",
+            )
             budgets[window] -= b - a
             check(budgets[window] >= 0, "超出每日任务时长。")
             busy.append((a, b))

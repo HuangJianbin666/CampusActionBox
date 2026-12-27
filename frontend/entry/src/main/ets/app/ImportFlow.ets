@@ -13,6 +13,8 @@ import { activatePending, isTimePoint, needsInfo, needsTextParse, pendingItems, 
 import { localInput, windowLabel } from '../domain/Views'
 import { calibrate } from '../domain/Calibration'
 import { CancelHandle, ImportStage, ImportStageId, formatBusyLabel, stageLabel, visibleImportStage } from '../domain/ImportProgress'
+import { DAY, ms } from '../domain/Time'
+import { strictConflicts, StrictConflict } from '../domain/ScheduleConflicts'
 
 export function blankRecord(): DraftRecord {
   const now=Date.now()
@@ -54,6 +56,33 @@ export class ImportFlow {
   @Computed
   get blocked():boolean {
     return !!this.draft?.ambiguities.some((q:Ambiguity)=>q.blocking)
+  }
+
+  private previewConflicts(d:Draft):StrictConflict[] {
+    const req=previewRequest(this.vm.data,d,Date.now(),'conflict-check')
+    const now=ms(req.snapshot.now)
+    return strictConflicts(req.snapshot,now,now+30*DAY)
+  }
+  private clearConflictNotices(d:Draft):void {
+    if(d.notices)d.notices=d.notices.filter((n:string)=>!n.startsWith('时间冲突：') && !n.startsWith('锁定时段冲突：'))
+  }
+  private noteConflicts(d:Draft,conflicts:StrictConflict[],resolved:boolean):void {
+    this.clearConflictNotices(d)
+    const auto=conflicts.filter(c=>c.autoMove)
+    if(auto.length) {
+      const fixed=Array.from(new Set(auto.map(c=>c.anchor.title || '固定安排'))).join('、')
+      const moved=Array.from(new Set(auto.map(c=>{
+        const step=this.vm.schedule.steps.find(x=>x.id===c.block.stepId)
+        return step?.title ?? this.vm.schedule.items.find(i=>i.id===c.block.itemId)?.title ?? '已有计划'
+      }))).join('、')
+      d.notices=(d.notices ?? []).concat([resolved?
+        '时间冲突：固定「'+fixed+'」保持原时间，已重新安排「'+moved+'」的时段。':
+        '时间冲突：固定「'+fixed+'」与「'+moved+'」的时间重叠，暂时无法自动重排，剩余时间已列入待排。'])
+    }
+    const locked=conflicts.filter(c=>!c.autoMove)
+    if(locked.length) {
+      d.notices=(d.notices ?? []).concat(['锁定时段冲突：固定安排与已锁定的时段重叠，请手动处理。'])
+    }
   }
 
   load(record?:DraftRecord):void {
@@ -254,15 +283,26 @@ export class ImportFlow {
   async propose(d:Draft):Promise<void> {
     d.plan=null
     d.planDeferred=false
-    if (onlyUntimed(d) || (!d.operations.length && !isManual(this.record)) || d.ambiguities.some(a=>a.blocking)) return
+    this.clearConflictNotices(d)
+    const conflicts=this.previewConflicts(d)
+    if (onlyUntimed(d) && !conflicts.some(c=>c.autoMove)) {
+      if(conflicts.length)this.noteConflicts(d,conflicts,false)
+      return
+    }
+    if ((!d.operations.length && !isManual(this.record)) || d.ambiguities.some(a=>a.blocking)) {
+      if(conflicts.length)this.noteConflicts(d,conflicts,false)
+      return
+    }
     const req=previewRequest(this.vm.data,d,Date.now(),uuid())
     try {
       const first=await solveChecked(req,(r:PlanRequest)=>this.vm.client.plan(r),devicePlan)
       await this.wider(d,first)
+      this.noteConflicts(d,conflicts,!!d.plan && !d.planDeferred)
     } catch(err) {
       if (!d.operations.length) throw err as Error
       d.plan=null
       d.planDeferred=true
+      this.noteConflicts(d,conflicts,false)
     }
   }
   async wider(d:Draft,solution:Solution):Promise<void> {
@@ -274,8 +314,10 @@ export class ImportFlow {
   }
 
   async review(d:Draft,newResponse:boolean=false):Promise<boolean> {
-    if (onlyUntimed(d)) {
+    const conflicts=this.previewConflicts(d)
+    if (onlyUntimed(d) && !d.plan && !conflicts.some(c=>c.autoMove)) {
       d.plan=null
+      if(conflicts.length)this.noteConflicts(d,conflicts,false)
       if (d.baseRevision===this.vm.schedule.revision)return false
       d.baseRevision=this.vm.schedule.revision
       return true
