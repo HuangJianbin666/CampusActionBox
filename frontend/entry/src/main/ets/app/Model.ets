@@ -18,6 +18,7 @@ import { Action, Change, DraftRecord, State, emptyState } from '../domain/State'
 import { Item, Block, Snapshot } from '../domain/Contracts'
 import { repairAfterCommand } from '../domain/Planner'
 import { activeEvent, finish, reopen, cancel, cancelMany } from '../domain/Lifecycle'
+import { clearTimetable as clearTimetableData } from '../domain/TimetableClear'
 import { followToday, configureZone, dateKey, ms, inDay, at, calendar, live } from '../domain/Time'
 import { inbox, hasUnreadAlert } from '../domain/Inbox'
 import { parts, totals, Totals, DayView, dayView, taskList } from '../domain/Views'
@@ -246,6 +247,37 @@ export class Model {
       this.notificationNote='未取得通知权限，使用应用内提醒'
     }
     this.maintain(true)
+  }
+
+  async clearTimetable():Promise<void> {
+    if (this.replacing || !this.repo || !this.provider) throw Error('请稍后重试')
+    this.replacing=true
+    try {
+      await this.notificationJob?.catch(()=>{})
+      await this.maintenance?.catch(()=>{})
+      await retire(this.provider)
+      const a=action(this.data,'CLEAR_TIMETABLE','已清空课表','','ITEM_CHANGED')
+      if (!await this.repo.command(a,(state:State)=>clearTimetableData(state))) throw Error('日程已变化，请重试')
+      this.selected=''
+      this.focusDay=this.today
+      this.focusId=''
+      this.lastTab=-1
+      this.single=this.data.options.view==='day'
+      this.search=''
+      this.filter=0
+      this.courseFilter=''
+      this.showSearch=false
+      this.showQuick=false
+      this.quickSlot=''
+      this.now=Date.now()
+      this.path.clear(false)
+      this.select(0)
+      this.notify('已清空课表')
+      await this.refresh()
+    } finally {
+      this.replacing=false
+      this.maintain(true)
+    }
   }
 
   maintain(resume:boolean=false):void {

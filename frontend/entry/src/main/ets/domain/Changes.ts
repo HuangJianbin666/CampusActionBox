@@ -186,7 +186,7 @@ export function compensate(state:State,change:Change,action:Action):void {
     reopen(state,action,id,step?.id ?? null,fixedBefore(change,id))
     return
   }
-  requireRule(!['REOPEN','UNDO','REMOVE_HISTORY','ACTUAL','ACK_PROGRESS','EXPIRE','RESET','RESTORE'].includes(change.type),'此项变更不支持撤销')
+  requireRule(!['REOPEN','UNDO','REMOVE_HISTORY','ACTUAL','ACK_PROGRESS','EXPIRE','RESET','RESTORE','CLEAR_TIMETABLE'].includes(change.type),'此项变更不支持撤销')
   // New items are soft-deleted so later references and historical audit records survive.
   const created=next.items.filter(i=>!prev.items.some(p=>p.id===i.id))
   const createdIds=new Set(created.map(i=>i.id))

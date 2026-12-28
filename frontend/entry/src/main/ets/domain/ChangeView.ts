@@ -145,7 +145,7 @@ export function changeCard(c:Change,s:Snapshot,focus=''):ChangeCard {
       add('pending:'+JSON.stringify([u.itemId,u.stepId]),u.itemId,name+' · '+duration(u.remainingMinutes)+' 待安排，'+reasonText(u.reason))
     }
   }
-  const canUndo=!c.undoneBy && !['UNDO','REOPEN','RESET','RESTORE','REMOVE_HISTORY','ACTUAL','EXPIRE','ACK_PROGRESS','TIMEZONE'].includes(c.type)
+  const canUndo=!c.undoneBy && !['UNDO','REOPEN','RESET','RESTORE','REMOVE_HISTORY','ACTUAL','EXPIRE','ACK_PROGRESS','TIMEZONE','CLEAR_TIMETABLE'].includes(c.type)
   return {change:c,description:next.description,lines,notes:Array.from(new Set(notes)),canUndo,
     multiple:owners.size>1 || !!next.preferences || !!next.semesters.length}
 }

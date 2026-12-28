@@ -146,6 +146,18 @@ export struct Privacy {
       '删除全部',()=>this.recover(null,base))
   }
 
+  clearTimetable():void {
+    this.vm.confirm('清空课表？',
+      '将移除全部课程、固定安排、任务、已排时段、完成记录和导入原始信息；保留学期节次、作息偏好、个人资料与 AI 连接。未确认的暂存草稿不会删除。此操作无法撤销。',
+      '清空课表',()=>{
+        this.run('正在清空课表',async()=>{
+          await this.vm.clearTimetable()
+          this.flow.load()
+          return '已清空课表，可以重新导入'
+        })
+      })
+  }
+
   build() {
     Column() {
       PageBar({vm:this.vm,title:'数据与隐私'})
@@ -195,6 +207,8 @@ export struct Privacy {
             }})
           }.width('100%').backgroundColor(CARD).borderRadius(18)
           Column() {
+            MenuLine({title:'清空课表',detail:'移除全部课程、安排、任务与导入记录；保留设置和 AI 连接',destructive:true,
+              icon:$r('app.media.ic_trash'),press:()=>this.clearTimetable()})
             MenuLine({title:'重置设置',icon:$r('app.media.ic_refresh'),press:()=>this.reset()})
             MenuLine({title:'删除全部个人数据',destructive:true,icon:$r('app.media.ic_trash'),press:()=>this.deleteData()})
           }.width('100%').backgroundColor(CARD).borderRadius(18)
